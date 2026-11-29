@@ -22,6 +22,8 @@ import java.io.ObjectOutputStream;
 import java.io.Serial;
 import java.io.Serializable;
 import java.math.BigDecimal;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.Struct;
@@ -49,6 +51,7 @@ import oracle.jdbc.OracleData;
 import oracle.jdbc.OracleDataFactory;
 import oracle.jms.AQjmsAdtMessage;
 import oracle.jms.AQjmsAgent;
+import oracle.jms.AQjmsObjectMessage;
 import oracle.jms.AQjmsSession;
 import oracle.jms.AdtMessage;
 import oracle.xdb.XMLType;
@@ -62,6 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -225,6 +229,37 @@ class AqMessageMapperTest {
         assertThrows(MessagingException.class,
                      () -> AqMessageMapper.toNative(mock(Session.class), message, config(AqPayloadType.JMS, false)));
         assertThat(TrackedObject.SERIALIZATIONS.get(), is(0));
+    }
+
+    @Test
+    void childLoadedObjectReachesJmsWithItsOriginalClass() throws Exception {
+        URL testClasses = ApplicationDto.class.getProtectionDomain().getCodeSource().getLocation();
+        try (var loader = new URLClassLoader(new URL[] {testClasses}, ClassLoader.getPlatformClassLoader())) {
+            Class<?> dtoType = loader.loadClass(ApplicationDto.class.getName());
+            Serializable dto = (Serializable) dtoType.getConstructor(String.class).newInstance("order");
+            Session session = mock(Session.class);
+            when(session.createObjectMessage(any(Serializable.class))).thenReturn(new AQjmsObjectMessage());
+            AqMessageMapper.toNative(session, Message.create(dto), config(AqPayloadType.JMS, true));
+            verify(session).createObjectMessage(same(dto));
+        }
+    }
+
+    @Test
+    void outgoingObjectIsSnapshottedWithoutRunningDeserializationHooks() throws Exception {
+        Session session = mock(Session.class);
+        when(session.createObjectMessage(any(Serializable.class))).thenAnswer(invocation -> {
+            ObjectMessage nativeMessage = new AQjmsObjectMessage();
+            nativeMessage.setObject(invocation.getArgument(0));
+            return nativeMessage;
+        });
+        var payload = new TrackedObject();
+        payload.quantity = 3;
+        TrackedObject.DESERIALIZATIONS.set(0);
+        var mapped = (ObjectMessage) AqMessageMapper.toNative(session, Message.create(payload), config(AqPayloadType.JMS, true));
+        payload.quantity = 7;
+        assertThat(TrackedObject.DESERIALIZATIONS.get(), is(0));
+        assertThat(((TrackedObject) mapped.getObject()).quantity, is(3));
+        assertThat(TrackedObject.DESERIALIZATIONS.get(), is(1));
     }
 
     @Test
@@ -435,11 +470,14 @@ class AqMessageMapperTest {
                                        AqIncomingConfig.builder().connector("aq").channelName("test").build());
     }
 
+    public record ApplicationDto(String order) implements Serializable { }
+
     private static final class TrackedObject implements Serializable {
         @Serial
         private static final long serialVersionUID = 1L;
         private static final AtomicInteger SERIALIZATIONS = new AtomicInteger();
         private static final AtomicInteger DESERIALIZATIONS = new AtomicInteger();
+        private int quantity;
 
         @Serial
         private void writeObject(ObjectOutputStream output) throws IOException {

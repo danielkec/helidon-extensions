@@ -319,7 +319,7 @@ final class AqMessageMapper {
         if (config.payloadType() != AqPayloadType.JMS || !(entity instanceof Serializable serializable)) {
             throw new MessagingException("AQ object payloads require a JMS-compatible destination and Serializable entity");
         }
-        return session.createObjectMessage((Serializable) AqValues.deserialize(AqValues.serialize(serializable)));
+        return session.createObjectMessage(serializable);
     }
 
     private static Map<String, Object> readProperties(javax.jms.Message message) throws JMSException {
