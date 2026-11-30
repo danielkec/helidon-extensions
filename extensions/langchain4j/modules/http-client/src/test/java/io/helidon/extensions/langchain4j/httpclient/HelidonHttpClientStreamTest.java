@@ -46,6 +46,7 @@ import com.sun.net.httpserver.HttpServer;
 import dev.langchain4j.exception.HttpException;
 import dev.langchain4j.http.client.HttpMethod;
 import dev.langchain4j.http.client.HttpRequest;
+import dev.langchain4j.http.client.SuccessfulHttpResponse;
 import dev.langchain4j.http.client.sse.DefaultServerSentEventParser;
 import dev.langchain4j.http.client.sse.DefaultServerSentEventParsingHandle;
 import dev.langchain4j.http.client.sse.HttpErrorResponseReceived;
@@ -420,7 +421,7 @@ class HelidonHttpClientStreamTest {
 
         client.execute(request("/listener"), legacyParser(), new ServerSentEventListener() {
             @Override
-            public void onOpen(dev.langchain4j.http.client.SuccessfulHttpResponse response) {
+            public void onOpen(SuccessfulHttpResponse response) {
                 callbacks.add("open");
             }
 
@@ -467,7 +468,7 @@ class HelidonHttpClientStreamTest {
 
         client.execute(request("/listener-failure"), legacyParser(), new ServerSentEventListener() {
             @Override
-            public void onOpen(dev.langchain4j.http.client.SuccessfulHttpResponse response) {
+            public void onOpen(SuccessfulHttpResponse response) {
                 callbacks.add("open");
             }
 

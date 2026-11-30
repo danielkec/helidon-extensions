@@ -67,7 +67,7 @@ class HelidonHttpClientHttp2Test {
                         .http2Config(Http2Config.create())
                         .build())
                 .routing(HttpRouting.builder()
-                        .route(Http2Route.route(GET, "/sse", (request, response) -> {
+                        .route(Http2Route.route(GET, "/sse", (_, response) -> {
                             response.header(HeaderNames.CONTENT_TYPE, "text/event-stream");
                             try (OutputStream output = response.outputStream()) {
                                 output.write("data: first\n\n".getBytes(StandardCharsets.UTF_8));
@@ -77,13 +77,13 @@ class HelidonHttpClientHttp2Test {
                                     throw new IOException("SSE server was not released");
                                 }
                                 output.write("data: late\n\n".getBytes(StandardCharsets.UTF_8));
-                            } catch (IOException ignored) {
+                            } catch (IOException _) {
                                 // A cancelled HTTP/2 stream may reset while the handler still owns its output.
                             } catch (InterruptedException e) {
                                 Thread.currentThread().interrupt();
                             }
                         }))
-                        .route(Http2Route.route(GET, "/ping", (request, response) -> response.send("pong"))))
+                        .route(Http2Route.route(GET, "/ping", (_, response) -> response.send("pong"))))
                 .build()
                 .start();
         WebClient webClient = null;
