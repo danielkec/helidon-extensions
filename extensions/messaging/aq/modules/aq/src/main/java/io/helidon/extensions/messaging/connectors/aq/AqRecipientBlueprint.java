@@ -26,7 +26,7 @@ import io.helidon.common.Api;
  * Recipient of an AQ message.
  */
 @Api.Incubating
-@Prototype.Blueprint(decorator = AqRecipientSupport.BuilderDecorator.class)
+@Prototype.Blueprint(decorator = AqRecipientSupport.BuilderDecorator.class, createEmptyPublic = false)
 @Prototype.Sealed
 interface AqRecipientBlueprint {
     /**
