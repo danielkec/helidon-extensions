@@ -26,7 +26,7 @@ import io.helidon.messaging.spi.MessagingConnectorProviderConfig;
  * Resource resolution and connection creation are deferred until a channel starts.
  */
 @Api.Incubating
-@Prototype.Blueprint
+@Prototype.Blueprint(createEmptyPublic = false)
 @Prototype.Sealed
 @Prototype.Configured(value = AqConnector.CONNECTOR_TYPE, root = false)
 @Prototype.Provides(MessagingConnectorProvider.class)

@@ -24,7 +24,7 @@ import io.helidon.messaging.spi.MessagingOutgoingConfig;
  * Outgoing AQ channel configuration. Absent options inherit connector defaults.
  */
 @Api.Incubating
-@Prototype.Blueprint
+@Prototype.Blueprint(createEmptyPublic = false)
 @Prototype.Sealed
 @Prototype.Configured
 interface AqOutgoingConfigBlueprint extends MessagingOutgoingConfig, AqChannelOptions, AqOutgoingOptions {

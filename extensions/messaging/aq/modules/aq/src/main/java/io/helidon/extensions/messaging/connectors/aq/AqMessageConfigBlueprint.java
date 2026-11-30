@@ -31,7 +31,7 @@ import io.helidon.messaging.MessageHeaderValue;
  * @param <T> entity type
  */
 @Api.Incubating
-@Prototype.Blueprint(decorator = AqMessageSupport.BuilderDecorator.class)
+@Prototype.Blueprint(decorator = AqMessageSupport.BuilderDecorator.class, createEmptyPublic = false)
 @Prototype.Sealed
 @Prototype.CustomMethods(AqMessageSupport.class)
 interface AqMessageConfigBlueprint<T> extends Prototype.Factory<AqOutgoingMessage<T>> {
