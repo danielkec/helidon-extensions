@@ -254,6 +254,7 @@ langchain4j:
   mcp-clients:
     tools:
       uri: https://tools.example.com/mcp
+      auto-health-check: false
       web-client:
         services:
           context:
