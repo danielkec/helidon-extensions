@@ -204,9 +204,11 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
                 }
                 int status = response.status().code();
                 if (status < 200 || status >= 300) {
-                    String body = errorBody(response);
-                    signaledError.set(true);
-                    call.invokeUser(() -> listener.onError(new HttpException(status, body)));
+                    HttpException error = httpError(status, response);
+                    if (!call.cancelled()) {
+                        signaledError.set(true);
+                        call.invokeUser(() -> listener.onError(error));
+                    }
                     return;
                 }
                 call.invokeUser(() -> listener.onOpen(successful(response, null)));
@@ -295,9 +297,16 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
                 .build();
     }
 
-    private static String errorBody(HttpClientResponse response) throws IOException {
-        InputStream input = response.inputStream();
-        return new String(input.readNBytes(MAX_ERROR_BODY_SIZE), StandardCharsets.UTF_8);
+    private static HttpException httpError(int status, HttpClientResponse response) {
+        byte[] body;
+        try {
+            body = response.inputStream().readNBytes(MAX_ERROR_BODY_SIZE);
+        } catch (IOException | RuntimeException cause) {
+            HttpException error = new HttpException(status, "Failed to read HTTP error response body");
+            error.initCause(cause);
+            return error;
+        }
+        return new HttpException(status, new String(body, StandardCharsets.UTF_8));
     }
 
     private void ensureOpen() {
@@ -575,7 +584,7 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
                     if (cancelled()) {
                         return;
                     }
-                    fail(new HttpException(status, errorBody(response)));
+                    fail(httpError(status, response));
                     return;
                 }
                 if (!emit(new HttpResponseReceived(successful(response, null)))) {

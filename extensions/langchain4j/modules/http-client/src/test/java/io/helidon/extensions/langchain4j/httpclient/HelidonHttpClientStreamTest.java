@@ -61,6 +61,7 @@ import io.helidon.webclient.api.WebClientServiceResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -558,6 +559,45 @@ class HelidonHttpClientStreamTest {
         }
     }
 
+    @Test
+    void truncatedErrorBodyPreservesStatusWithoutDemand() throws Exception {
+        startTruncatedErrorServer();
+        startClient();
+        RecordingSubscriber subscriber = new RecordingSubscriber();
+        client.stream(request("/error"), new DefaultServerSentEventParser()).subscribe(subscriber);
+
+        assertTruncatedError(subscriber.next());
+    }
+
+    @Test
+    void truncatedErrorBodyPreservesStatusAfterAdvisory() throws Exception {
+        startTruncatedErrorServer();
+        startClient();
+        RecordingSubscriber subscriber = new RecordingSubscriber(1, false);
+        client.stream(request("/error"), new DefaultServerSentEventParser()).subscribe(subscriber);
+
+        HttpErrorResponseReceived head = (HttpErrorResponseReceived) subscriber.next();
+        assertThat(head.statusCode(), is(503));
+        assertTruncatedError(subscriber.next());
+    }
+
+    @Test
+    void truncatedErrorBodyPreservesStatusForListener() throws Exception {
+        startTruncatedErrorServer();
+        startClient();
+        CompletableFuture<Throwable> failed = new CompletableFuture<>();
+        client.execute(request("/error"), new DefaultServerSentEventParser(), failed::complete);
+
+        assertTruncatedError(failed.get(5, TimeUnit.SECONDS));
+    }
+
+    private static void assertTruncatedError(Object terminal) {
+        assertThat(terminal, instanceOf(HttpException.class));
+        HttpException error = (HttpException) terminal;
+        assertThat(error.statusCode(), is(503));
+        assertThat("error body read failure", error.getCause(), notNullValue());
+    }
+
     private static void respond(HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(status, bytes.length);
@@ -615,6 +655,17 @@ class HelidonHttpClientStreamTest {
             }
         });
         server.start();
+    }
+
+    private void startTruncatedErrorServer() throws IOException {
+        startServer(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("Connection", "close");
+            exchange.sendResponseHeaders(503, 10);
+            exchange.getResponseBody().write('x');
+            exchange.getResponseBody().flush();
+            exchange.close(); // Deliberately close after one of the ten advertised bytes.
+        });
     }
 
     private void startErrorServer(CountDownLatch release, CountDownLatch headersSent) throws IOException {
