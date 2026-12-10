@@ -168,12 +168,14 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
                 byte[] body = response.inputStream().readAllBytes();
                 int status = response.status().code();
                 if (status < 200 || status >= 300) {
-                    result.completeExceptionally(new HttpException(status, new String(body, StandardCharsets.UTF_8)));
-                } else {
-                    result.complete(successful(response, body));
+                    throw new HttpException(status, new String(body, StandardCharsets.UTF_8));
+                }
+                SuccessfulHttpResponse success = successful(response, body);
+                if (call.claimResult()) {
+                    result.complete(success);
                 }
             } catch (Throwable error) {
-                if (!call.cancelled()) {
+                if (call.claimResult()) {
                     result.completeExceptionally(error);
                 }
             } finally {
@@ -372,10 +374,7 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
 
         void cancel() {
             if (cancelled.compareAndSet(false, true)) {
-                onCancel();
-                closeResponse();
-                interruptWorker();
-                activeCalls.remove(this);
+                cancelExchange();
             }
         }
 
@@ -393,7 +392,10 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
             }
         }
 
-        void onCancel() {
+        void cancelExchange() {
+            closeResponse();
+            interruptWorker();
+            activeCalls.remove(this);
         }
 
         private void interruptWorker() {
@@ -425,14 +427,23 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
 
     private final class AsyncCall extends ActiveCall {
         private final CompletableFuture<SuccessfulHttpResponse> result;
+        private final AtomicBoolean resultClaimed = new AtomicBoolean();
 
         private AsyncCall(CompletableFuture<SuccessfulHttpResponse> result) {
             this.result = result;
         }
 
+        boolean claimResult() {
+            return resultClaimed.compareAndSet(false, true);
+        }
+
         @Override
-        void onCancel() {
-            result.cancel(false);
+        void cancelExchange() {
+            boolean cancelResult = claimResult();
+            super.cancelExchange();
+            if (cancelResult) {
+                result.cancel(false);
+            }
         }
     }
 
@@ -500,13 +511,14 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
         }
 
         @Override
-        void onCancel() {
+        void cancelExchange() {
             demandLock.lock();
             try {
                 demandChanged.signalAll();
             } finally {
                 demandLock.unlock();
             }
+            super.cancelExchange();
         }
 
         private boolean awaitDemand() throws InterruptedException {
