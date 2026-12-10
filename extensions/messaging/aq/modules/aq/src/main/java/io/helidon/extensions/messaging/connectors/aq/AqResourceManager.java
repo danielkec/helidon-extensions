@@ -93,6 +93,7 @@ final class AqResourceManager implements AutoCloseable {
         long budget = timeout == null ? 0 : TimeUnit.NANOSECONDS.convert(timeout);
         lock.lock();
         try {
+            long remaining = timeout == null ? 0 : budget - (System.nanoTime() - startedAt);
             while (true) {
                 if (stopped || closed) {
                     if (timeout == null) {
@@ -114,11 +115,10 @@ final class AqResourceManager implements AutoCloseable {
                     if (timeout == null) {
                         changed.await();
                     } else {
-                        long remaining = budget - (System.nanoTime() - startedAt);
                         if (remaining <= 0) {
                             throw new MessagingException("Timed out waiting for AQ connection recovery", failure);
                         }
-                        changed.awaitNanos(remaining);
+                        remaining = changed.awaitNanos(remaining);
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
