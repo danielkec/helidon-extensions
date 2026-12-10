@@ -74,7 +74,9 @@ class AqResourceManagerTest {
     @Test
     void testRecoveredGenerationMustBePublishedWithinCallerBudget() throws Exception {
         ConnectionFactory factory = mock(ConnectionFactory.class);
-        when(factory.createConnection()).thenReturn(connection(), connection());
+        Connection initial = connection();
+        Connection recovered = connection();
+        when(factory.createConnection()).thenReturn(initial, recovered);
         try (AqResourceManager manager = manager(factory, policy())) {
             AqResources first = manager.open();
             long startedAt = System.nanoTime();

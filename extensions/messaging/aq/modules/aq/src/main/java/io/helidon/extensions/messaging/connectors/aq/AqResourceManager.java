@@ -103,7 +103,7 @@ final class AqResourceManager implements AutoCloseable {
                 if (current != null) {
                     // A waiter can reacquire the lock after a late replacement has already been published.
                     if (timeout != null && publishedAt - startedAt > budget) {
-                        throw new MessagingException("Timed out waiting for AQ connection recovery", failure);
+                        throw new MessagingException("Timed out waiting for AQ connection recovery");
                     }
                     return current;
                 }
