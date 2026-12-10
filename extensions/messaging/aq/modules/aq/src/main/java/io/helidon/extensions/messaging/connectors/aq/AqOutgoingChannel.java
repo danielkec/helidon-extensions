@@ -17,7 +17,6 @@
 package io.helidon.extensions.messaging.connectors.aq;
 
 import java.sql.SQLException;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -87,9 +86,8 @@ final class AqOutgoingChannel implements OutgoingChannel {
             throw new IllegalStateException("AQ outgoing channel has not been started");
         }
         long startedAt = System.nanoTime();
-        long timeout = TimeUnit.NANOSECONDS.convert(config.reconnect().waitTimeout());
         while (true) {
-            AqResources generation = awaitReady(batch, startedAt, timeout);
+            AqResources generation = awaitReady(batch, startedAt);
             acquireSendLock();
             try {
                 requireAccepting();
@@ -302,10 +300,9 @@ final class AqOutgoingChannel implements OutgoingChannel {
         }
     }
 
-    private AqResources awaitReady(MessageBatch<?> batch, long startedAt, long timeout) {
-        long remaining = Math.max(0, timeout - (System.nanoTime() - startedAt));
+    private AqResources awaitReady(MessageBatch<?> batch, long startedAt) {
         try {
-            return resources.awaitReady(Duration.ofNanos(remaining));
+            return resources.awaitReady(config.reconnect().waitTimeout(), startedAt);
         } catch (MessagingException failure) {
             List<BatchItemOutcome> outcomes = new ArrayList<>(batch.size());
             for (int i = 0; i < batch.size(); i++) {

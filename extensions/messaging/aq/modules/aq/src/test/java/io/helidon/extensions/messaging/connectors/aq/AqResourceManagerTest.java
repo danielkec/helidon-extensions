@@ -72,6 +72,22 @@ class AqResourceManagerTest {
     }
 
     @Test
+    void testRecoveredGenerationMustBePublishedWithinCallerBudget() throws Exception {
+        ConnectionFactory factory = mock(ConnectionFactory.class);
+        when(factory.createConnection()).thenReturn(connection(), connection());
+        try (AqResourceManager manager = manager(factory, policy())) {
+            AqResources first = manager.open();
+            long startedAt = System.nanoTime();
+            // Hold the original caller's deadline fixed across recovery, independent of thread scheduling.
+            assertThat(manager.reconnect(first, disconnected()), is(true));
+            AqResources replacement = manager.awaitReady(Duration.ofSeconds(2));
+            var failure = assertThrows(MessagingException.class, () -> manager.awaitReady(Duration.ZERO, startedAt));
+            assertThat(failure.getMessage(), containsString("Timed out"));
+            assertThat(manager.awaitReady(Duration.ZERO), sameInstance(replacement));
+        }
+    }
+
+    @Test
     void testRecoveryDoesNotRetryPermanentOpenFailure() throws Exception {
         ConnectionFactory factory = mock(ConnectionFactory.class);
         Connection connection = connection();

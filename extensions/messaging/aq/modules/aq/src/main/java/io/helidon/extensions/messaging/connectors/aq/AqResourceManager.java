@@ -39,6 +39,7 @@ final class AqResourceManager implements AutoCloseable {
     private final Condition changed = lock.newCondition();
 
     private AqResources current;
+    private long publishedAt;
     private AqResources opening;
     private AqResources retiring;
     private Thread recovery;
@@ -81,11 +82,15 @@ final class AqResourceManager implements AutoCloseable {
     }
 
     AqResources awaitReady() {
-        return awaitReady(null);
+        return awaitReady(null, 0);
     }
 
     AqResources awaitReady(Duration timeout) {
-        long remaining = timeout == null ? 0 : TimeUnit.NANOSECONDS.convert(timeout);
+        return awaitReady(timeout, System.nanoTime());
+    }
+
+    AqResources awaitReady(Duration timeout, long startedAt) {
+        long budget = timeout == null ? 0 : TimeUnit.NANOSECONDS.convert(timeout);
         lock.lock();
         try {
             while (true) {
@@ -96,6 +101,10 @@ final class AqResourceManager implements AutoCloseable {
                     throw new MessagingException("AQ channel recovery has stopped");
                 }
                 if (current != null) {
+                    // A waiter can reacquire the lock after a late replacement has already been published.
+                    if (timeout != null && publishedAt - startedAt > budget) {
+                        throw new MessagingException("Timed out waiting for AQ connection recovery", failure);
+                    }
                     return current;
                 }
                 if (!started || terminal) {
@@ -105,10 +114,11 @@ final class AqResourceManager implements AutoCloseable {
                     if (timeout == null) {
                         changed.await();
                     } else {
+                        long remaining = budget - (System.nanoTime() - startedAt);
                         if (remaining <= 0) {
                             throw new MessagingException("Timed out waiting for AQ connection recovery", failure);
                         }
-                        remaining = changed.awaitNanos(remaining);
+                        changed.awaitNanos(remaining);
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
@@ -312,6 +322,7 @@ final class AqResourceManager implements AutoCloseable {
                 return false;
             }
             current = resources;
+            publishedAt = System.nanoTime();
             opening = null;
             retiring = null;
             failure = null;
