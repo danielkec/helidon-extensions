@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 
 import javax.jms.MapMessage;
+import javax.jms.ObjectMessage;
 import javax.jms.Session;
 import javax.jms.TextMessage;
 
@@ -130,6 +131,32 @@ class AqPayloadConverterTest {
         assertThrows(IllegalArgumentException.class, () -> AqMessageMapper.fromNative(incoming, config(converter)));
 
         verify(converter, never()).fromPayload(any());
+    }
+
+    @Test
+    void outgoingConversionOfObjectSnapshotRequiresOptInBeforeConverterRuns() throws Exception {
+        AqRuntimeConfig enabled = AqRuntimeConfig.incoming(
+                AqConnectorConfig.builder().name("aq").dataSourceName("test-db")
+                        .destination("TEST").allowObjectMessages(true).buildPrototype(),
+                AqIncomingConfig.builder().connector("aq").channelName("test").build());
+        ObjectMessage incoming = mock(ObjectMessage.class);
+        when(incoming.getObject()).thenReturn("order");
+        when(incoming.getPropertyNames()).thenReturn(Collections.emptyEnumeration());
+        AqMessage<?> snapshot = AqMessageMapper.fromNative(incoming, enabled);
+        Session session = mock(Session.class);
+        AqPayloadConverter converter = mock(AqPayloadConverter.class);
+
+        assertThrows(MessagingException.class, () -> AqMessageMapper.toNative(session, snapshot, config(converter)));
+        verify(converter, never()).toPayload(any());
+
+        AqRuntimeConfig outgoing = AqRuntimeConfig.outgoing(
+                AqConnectorConfig.builder().name("aq").dataSourceName("test-db").destination("TEST")
+                        .payloadConverter(converter).allowObjectMessages(true).buildPrototype(),
+                AqOutgoingConfig.builder().connector("aq").channelName("test").build());
+        when(converter.toPayload("order")).thenReturn("converted");
+        when(session.createTextMessage("converted")).thenReturn(mock(TextMessage.class));
+        AqMessageMapper.toNative(session, snapshot, outgoing);
+        verify(session).createTextMessage("converted");
     }
 
     private static Map<Object, Object> applicationMap(Object label) {

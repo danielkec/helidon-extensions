@@ -41,6 +41,7 @@ public interface AqPayloadConverter {
 
     /**
      * Convert an application value to a supported detached native payload.
+     * Reading an incoming object-message snapshot requires the outgoing object-message opt-in before conversion.
      * For {@link AqPayloadType#JMS}, return a {@link java.lang.String}, byte array,
      * {@link java.nio.ByteBuffer}, map with supported JMS map keys and values, or another
      * {@link java.io.Serializable} value when {@code allow-object-messages} is enabled.

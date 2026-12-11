@@ -24,8 +24,8 @@
 
     <Match>
         <!-- Explicit ObjectMessage opt-in is limited to trusted data; this method restores a defensive snapshot. -->
-        <Class name="io.helidon.extensions.messaging.connectors.aq.AqValues"/>
-        <Method name="deserialize"/>
+        <Class name="io.helidon.extensions.messaging.connectors.aq.AqValues$ObjectSnapshot"/>
+        <Method name="restore"/>
         <Bug pattern="OBJECT_DESERIALIZATION"/>
     </Match>
 

@@ -21,6 +21,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.ObjectStreamClass;
 import java.io.Serializable;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -34,8 +35,11 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.OffsetTime;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -150,23 +154,26 @@ final class AqValues {
         return result.build();
     }
 
-    static byte[] serialize(Serializable entity) {
+    static ObjectSnapshot serialize(Serializable entity) {
         try {
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            try (ObjectOutputStream output = new ObjectOutputStream(buffer)) {
+            List<Class<?>> descriptors = new ArrayList<>();
+            try (ObjectOutputStream output = new ObjectOutputStream(buffer) {
+                @Override
+                protected void annotateClass(Class<?> type) {
+                    descriptors.add(type);
+                }
+
+                @Override
+                protected void annotateProxyClass(Class<?> type) {
+                    descriptors.add(type);
+                }
+            }) {
                 output.writeObject(entity);
             }
-            return buffer.toByteArray();
+            return new ObjectSnapshot(buffer.toByteArray(), List.copyOf(descriptors));
         } catch (IOException e) {
             throw new MessagingException("Cannot snapshot AQ object payload", e);
-        }
-    }
-
-    static Object deserialize(byte[] bytes) {
-        try (ObjectInputStream input = new ObjectInputStream(new ByteArrayInputStream(bytes))) {
-            return Objects.requireNonNull(input.readObject(), "Deserialized AQ object payload");
-        } catch (IOException | ClassNotFoundException e) {
-            throw new MessagingException("Cannot restore AQ object payload snapshot", e);
         }
     }
 
@@ -184,5 +191,35 @@ final class AqValues {
             return MessageHeaderValue.Float64Value.create(number);
         }
         return MessageHeaderValue.TextValue.create((String) value);
+    }
+
+    static final class ObjectSnapshot {
+        private final byte[] bytes;
+        private final List<Class<?>> descriptors;
+
+        private ObjectSnapshot(byte[] bytes, List<Class<?>> descriptors) {
+            this.bytes = bytes;
+            this.descriptors = descriptors;
+        }
+
+        Object restore() {
+            // Serialization writes each new descriptor before the corresponding class data.
+            Iterator<Class<?>> types = descriptors.iterator();
+            try (ObjectInputStream input = new ObjectInputStream(new ByteArrayInputStream(bytes)) {
+                @Override
+                protected Class<?> resolveClass(ObjectStreamClass descriptor) {
+                    return types.next();
+                }
+
+                @Override
+                protected Class<?> resolveProxyClass(String[] interfaces) {
+                    return types.next();
+                }
+            }) {
+                return Objects.requireNonNull(input.readObject(), "Deserialized AQ object payload");
+            } catch (IOException | ClassNotFoundException e) {
+                throw new MessagingException("Cannot restore AQ object payload snapshot", e);
+            }
+        }
     }
 }

@@ -241,6 +241,13 @@ class AqMessageMapperTest {
             when(session.createObjectMessage(any(Serializable.class))).thenReturn(new AQjmsObjectMessage());
             AqMessageMapper.toNative(session, Message.create(dto), config(AqPayloadType.JMS, true));
             verify(session).createObjectMessage(same(dto));
+
+            ObjectMessage incoming = mock(ObjectMessage.class);
+            when(incoming.getObject()).thenReturn(new ArrayList<>(List.of(dto)));
+            when(incoming.getPropertyNames()).thenReturn(Collections.emptyEnumeration());
+            AqMessage<?> snapshot = AqMessageMapper.fromNative(incoming, config(AqPayloadType.JMS, true));
+            Object restored = ((List<?>) snapshot.entity()).getFirst();
+            assertThat(restored.getClass() == dtoType, is(true));
         }
     }
 

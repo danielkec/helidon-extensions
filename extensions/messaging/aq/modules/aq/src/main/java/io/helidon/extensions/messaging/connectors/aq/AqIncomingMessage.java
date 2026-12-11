@@ -44,7 +44,7 @@ import oracle.jms.AdtMessage;
  */
 final class AqIncomingMessage<T> implements AqMessage<T> {
     private final Object entity;
-    private final byte[] serializedEntity;
+    private final AqValues.ObjectSnapshot serializedEntity;
     private final boolean bodyAvailable;
     private final Map<String, Object> properties;
     private final MessageHeaders headers;
@@ -85,11 +85,11 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
         sender = Optional.empty();
     }
 
-    private AqIncomingMessage(Object entity, byte[] serializedEntity, Map<String, Object> properties,
+    private AqIncomingMessage(Object entity, AqValues.ObjectSnapshot serializedEntity, Map<String, Object> properties,
                               Message message, boolean bodyAvailable) throws JMSException {
         Objects.requireNonNull(message);
         this.entity = entity == null || serializedEntity != null ? null : AqValues.body(entity);
-        this.serializedEntity = serializedEntity == null ? null : serializedEntity.clone();
+        this.serializedEntity = serializedEntity;
         this.bodyAvailable = bodyAvailable;
         this.properties = AqValues.properties(properties);
         this.headers = AqValues.headers(this.properties);
@@ -121,7 +121,7 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
         }
     }
 
-    static AqIncomingMessage<?> incoming(Object entity, byte[] serialized, Map<String, Object> properties,
+    static AqIncomingMessage<?> incoming(Object entity, AqValues.ObjectSnapshot serialized, Map<String, Object> properties,
                                          Message message, boolean bodyAvailable) throws JMSException {
         return new AqIncomingMessage<>(entity, serialized, properties, message, bodyAvailable);
     }
@@ -136,7 +136,7 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
         if (!bodyAvailable) {
             throw new MessagingException("AQ message body is unavailable");
         }
-        return (T) (serializedEntity == null ? AqValues.body(entity) : AqValues.deserialize(serializedEntity));
+        return (T) (serializedEntity == null ? AqValues.body(entity) : serializedEntity.restore());
     }
 
     @Override

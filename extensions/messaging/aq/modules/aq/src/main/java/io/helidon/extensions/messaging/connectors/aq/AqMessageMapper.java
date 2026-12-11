@@ -68,7 +68,7 @@ final class AqMessageMapper {
                 body = Objects.requireNonNull(config.payloadConverter().orElseThrow().fromPayload(body),
                                               "AQ incoming payload converter result");
             }
-            byte[] serialized = message instanceof ObjectMessage && config.payloadConverter().isEmpty()
+            AqValues.ObjectSnapshot serialized = message instanceof ObjectMessage && config.payloadConverter().isEmpty()
                     ? AqValues.serialize((Serializable) body) : null;
             return AqIncomingMessage.incoming(body, serialized, readProperties(message), message, true);
         } catch (JMSException | SQLException e) {

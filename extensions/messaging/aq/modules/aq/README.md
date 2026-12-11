@@ -173,7 +173,9 @@ conversion becomes a MapMessage, subject to the received ObjectMessage forwardin
 Only remaining `Serializable` values use ObjectMessage, with the explicit opt-in enabled. Enabling object messages
 does not force a Serializable map into ObjectMessage; there is no explicit wire-type override for a newly authored map.
 A received ObjectMessage that was not passed through an incoming converter retains its ObjectMessage kind when its
-`AqMessage` envelope is forwarded without an outgoing converter; the outgoing channel must also enable object messages.
+`AqMessage` envelope is forwarded without an outgoing converter. Reading that snapshot for forwarding requires
+`allow-object-messages: true` on the outgoing channel, including when its converter produces text or another
+non-object payload.
 
 Use `AqMessage.builder(map)`, the `AqMessage.create(Map)` overload, or a no-argument builder with a Map interface
 entity type to construct a map envelope. The Map overload infers `Map<K, V>` even for a concrete map argument.
