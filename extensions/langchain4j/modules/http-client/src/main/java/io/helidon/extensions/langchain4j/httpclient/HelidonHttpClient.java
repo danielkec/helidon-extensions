@@ -35,13 +35,19 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import io.helidon.builder.api.RuntimeType;
 import io.helidon.common.context.Context;
 import io.helidon.common.context.Contexts;
+import io.helidon.common.uri.UriEncoding;
+import io.helidon.common.uri.UriInfo;
+import io.helidon.common.uri.UriPath;
+import io.helidon.common.uri.UriQuery;
 import io.helidon.http.Header;
 import io.helidon.http.HeaderNames;
 import io.helidon.http.Method;
+import io.helidon.webclient.api.ClientUri;
 import io.helidon.webclient.api.HttpClientRequest;
 import io.helidon.webclient.api.HttpClientResponse;
 import io.helidon.webclient.api.WebClient;
@@ -67,6 +73,7 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
     private static final System.Logger LOGGER = System.getLogger(HelidonHttpClient.class.getName());
     private static final int READ_BUFFER_SIZE = 8192;
     private static final int MAX_ERROR_BODY_SIZE = 65536;
+    private static final Pattern NON_ASCII = Pattern.compile("[^\\p{ASCII}]+");
 
     private final HelidonHttpClientConfig config;
     private final WebClient webClient;
@@ -314,8 +321,35 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
         if (!request.formDataFields().isEmpty() || !request.formDataFiles().isEmpty()) {
             throw new UnsupportedOperationException("Multipart form data is not supported by HelidonHttpClient");
         }
-        HttpClientRequest clientRequest = webClient.method(Method.create(request.method().name()))
-                .uri(URI.create(request.url()));
+        URI uri = URI.create(request.url());
+        HttpClientRequest clientRequest = webClient.method(Method.create(request.method().name()));
+        String path = uri.getRawPath();
+        if (path == null || path.indexOf('%') < 0) {
+            clientRequest.uri(uri);
+        } else {
+            // WebClient resolves a java.net.URI using its decoded path, turning %2F into a segment separator.
+            path = NON_ASCII.matcher(path).replaceAll(match -> UriEncoding.encodeUri(match.group()));
+            if (!uri.isAbsolute()) {
+                String base = UriPath.createFromDecoded(clientRequest.uri().path().path()).rawPath();
+                if (base.endsWith("/") && path.startsWith("/")) {
+                    path = base + path.substring(1);
+                } else {
+                    path = base + (base.endsWith("/") || path.startsWith("/") ? "" : "/") + path;
+                }
+            }
+            ClientUri resolved = clientRequest.uri(uri).uri();
+            var target = UriInfo.builder(resolved).path(UriPath.create(path));
+            boolean emptyQuery = resolved.hasQuery() && resolved.query().rawValue().isEmpty();
+            if (emptyQuery) {
+                // ClientUri records the query delimiter only when its source query has a value.
+                target.query(UriQuery.create("="));
+            }
+            ClientUri encoded = ClientUri.create(target.build());
+            if (emptyQuery) {
+                encoded.writeableQuery().clear();
+            }
+            clientRequest.uri(encoded);
+        }
         request.headers().forEach((name, values) -> clientRequest.header(HeaderNames.create(name), values));
         if (request.body() == null) {
             return clientRequest.request();
