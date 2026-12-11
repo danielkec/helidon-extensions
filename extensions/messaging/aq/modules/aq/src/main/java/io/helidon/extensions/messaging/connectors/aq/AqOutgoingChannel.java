@@ -27,6 +27,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import javax.jms.JMSException;
 import javax.jms.MessageProducer;
+import javax.jms.TransactionRolledBackException;
 
 import io.helidon.messaging.BatchDeliveryException;
 import io.helidon.messaging.BatchItemOutcome;
@@ -229,11 +230,12 @@ final class AqOutgoingChannel implements OutgoingChannel {
             commitInvoked = true;
             generation.session().commit();
         } catch (JMSException | RuntimeException failure) {
-            Throwable rollbackFailure = rollback(generation, failure);
-            boolean rolledBack = rollbackFailure == null;
+            boolean commitRolledBack = commitInvoked && failure instanceof TransactionRolledBackException;
+            Throwable rollbackFailure = commitRolledBack ? null : rollback(generation, failure);
+            boolean indeterminate = (commitInvoked && !commitRolledBack) || rollbackFailure != null;
             List<BatchItemOutcome> outcomes = new ArrayList<>(batch.size());
             for (int i = 0; i < batch.size(); i++) {
-                if (commitInvoked || i < attempted && !rolledBack) {
+                if (i < attempted && indeterminate) {
                     outcomes.add(BatchItemOutcome.indeterminate(i, failure));
                 } else if (i < attempted || i == index) {
                     outcomes.add(BatchItemOutcome.failed(i, failure));
@@ -246,7 +248,7 @@ final class AqOutgoingChannel implements OutgoingChannel {
             } else if (rollbackFailure != null && AqReconnectSupport.recoverable(rollbackFailure)) {
                 connectionFailure = rollbackFailure;
             } else {
-                terminalFailure = commitInvoked || !rolledBack;
+                terminalFailure = indeterminate;
             }
             throw new BatchDeliveryException("AQ transaction failed", failure, batch, outcomes);
         } finally {

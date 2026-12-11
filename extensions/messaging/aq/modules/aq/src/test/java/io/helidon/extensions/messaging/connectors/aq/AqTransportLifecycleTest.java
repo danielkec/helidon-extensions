@@ -34,6 +34,7 @@ import javax.jms.MessageProducer;
 import javax.jms.Queue;
 import javax.jms.Session;
 import javax.jms.TextMessage;
+import javax.jms.TransactionRolledBackException;
 
 import io.helidon.messaging.BatchDeliveryException;
 import io.helidon.messaging.BatchItemStatus;
@@ -451,6 +452,26 @@ class AqTransportLifecycleTest {
         assertThat(cleanupFailure.getCause(), sameInstance(failure));
         verify(client.consumer()).close();
         verify(client.session()).close();
+    }
+
+    @Test
+    void testConfirmedCommitRollbackFailsBatchAndKeepsChannelUsable() throws Exception {
+        Client client = client(true);
+        TextMessage nativeMessage = message();
+        when(client.session().createTextMessage("order")).thenReturn(nativeMessage);
+        var rollback = new TransactionRolledBackException("rolled back");
+        doThrow(rollback).doNothing().when(client.session()).commit();
+        var batch = MessageBatch.create(List.of(Message.create("order"), Message.create("order")));
+        try (var channel = outgoingChannel(client, true)) {
+            channel.start();
+            var failure = assertThrows(BatchDeliveryException.class, () -> channel.sendBatch(batch));
+            assertThat(failure.getCause(), sameInstance(rollback));
+            assertThat(failure.outcome(0).status(), is(BatchItemStatus.FAILED));
+            assertThat(failure.outcome(1).status(), is(BatchItemStatus.FAILED));
+            channel.sendBatch(MessageBatch.create(Message.create("order")));
+            verify(client.session(), times(2)).commit();
+            verify(client.session(), never()).rollback();
+        }
     }
 
     @Test
