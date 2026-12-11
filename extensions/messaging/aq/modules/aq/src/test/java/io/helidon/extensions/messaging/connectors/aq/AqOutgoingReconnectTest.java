@@ -162,12 +162,21 @@ class AqOutgoingReconnectTest {
 
     @Test
     void failedRollbackPreservesUncertainSendAndUsesAReplacementSession() throws Exception {
+        verifyFailedRollback(false);
+    }
+
+    @Test
+    void repeatedProviderExceptionStillRecordsOutcomesAndRecovers() throws Exception {
+        verifyFailedRollback(true);
+    }
+
+    private void verifyFailedRollback(boolean reuseFailure) throws Exception {
         Client original = client(true);
         Client replacement = client(true);
         ConnectionFactory factory = factory(original, replacement);
         JMSException lost = connectionFailure();
         failSecondSend(original, lost);
-        doThrow(connectionFailure()).when(original.session()).rollback();
+        doThrow(reuseFailure ? lost : connectionFailure()).when(original.session()).rollback();
         AqOutgoingChannel channel = channel(config(factory, true).buildPrototype());
         channel.start();
         try {
@@ -177,7 +186,7 @@ class AqOutgoingReconnectTest {
             assertThat(failure.outcome(0).status(), is(BatchItemStatus.INDETERMINATE));
             assertThat(failure.outcome(1).status(), is(BatchItemStatus.INDETERMINATE));
             assertThat(failure.outcome(2).status(), is(BatchItemStatus.NOT_ATTEMPTED));
-            assertThat(lost.getSuppressed().length, is(1));
+            assertThat(lost.getSuppressed().length, is(reuseFailure ? 0 : 1));
             channel.sendBatch(batch("next"));
             verifyReplacementOnlySentNext(replacement);
         } finally {

@@ -287,7 +287,9 @@ final class AqOutgoingChannel implements OutgoingChannel {
             generation.session().rollback();
             return null;
         } catch (JMSException | RuntimeException rollbackFailure) {
-            failure.addSuppressed(rollbackFailure);
+            if (rollbackFailure != failure) {
+                failure.addSuppressed(rollbackFailure);
+            }
             return rollbackFailure;
         }
     }
