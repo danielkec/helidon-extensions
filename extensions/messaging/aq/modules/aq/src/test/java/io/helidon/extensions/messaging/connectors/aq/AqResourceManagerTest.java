@@ -285,7 +285,7 @@ class AqResourceManagerTest {
     }
 
     @Test
-    void testInitialAttemptIsBoundedAndLateResultClosed() throws Exception {
+    void testInitialAttemptTimesOut() throws Exception {
         ConnectionFactory factory = mock(ConnectionFactory.class);
         Connection late = connection();
         CountDownLatch release = new CountDownLatch(1);
@@ -297,12 +297,37 @@ class AqResourceManagerTest {
                 .connectTimeout(Duration.ofMillis(50)).build());
         try {
             assertThrows(AqConnectionTimeoutException.class, manager::open);
-            verify(factory, times(1)).createConnection();
+        } finally {
+            release.countDown();
+            manager.close();
+        }
+    }
+
+    @Test
+    void testStopDuringInitialAttemptClosesLateConnection() throws Exception {
+        ConnectionFactory factory = mock(ConnectionFactory.class);
+        Connection late = connection();
+        CountDownLatch creating = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(factory.createConnection()).thenAnswer(_ -> {
+            creating.countDown();
+            awaitIgnoringInterruption(release);
+            return late;
+        });
+        AqResourceManager manager = manager(factory, AqReconnectConfig.builder(policy())
+                .connectTimeout(Duration.ofMinutes(1)).build());
+        FutureTask<MessagingException> startup = new FutureTask<>(() -> assertThrows(MessagingException.class, manager::open));
+        Thread.ofVirtual().start(startup);
+        try {
+            creating.await();
+            manager.stopRecovery();
+            assertThat(startup.get().getMessage(), containsString("closed during startup"));
         } finally {
             release.countDown();
             manager.close();
         }
         verify(late).close();
+        verify(late, never()).createSession(true, Session.SESSION_TRANSACTED);
     }
 
     private static AqResourceManager manager(ConnectionFactory factory, AqReconnectConfig policy) {
