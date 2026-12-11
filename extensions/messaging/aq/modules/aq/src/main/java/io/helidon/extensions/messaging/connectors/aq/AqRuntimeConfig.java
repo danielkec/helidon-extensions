@@ -119,33 +119,22 @@ record AqRuntimeConfig(String channelName,
                         .filter(AqEnqueueTransformationConfig::enabled)
                         .flatMap(AqEnqueueTransformationConfig::name);
         Size bodySize = inherit(incoming.maxBodyBytes(), defaults.maxBodyBytes()).orElseGet(() -> Size.create(1_048_576));
-        int maxBodyBytes = requireBodyBytes(bodySize);
+        int maxBodyBytes = receiving ? requireBodyBytes(bodySize) : 1_048_576;
         int maxLobCharacters = inherit(incoming.maxLobCharacters(), defaults.maxLobCharacters()).orElse(1_048_576);
         int deliveryMode = inherit(outgoing.deliveryMode(), defaults.deliveryMode()).orElse(DeliveryMode.PERSISTENT);
         int priority = inherit(outgoing.priority(), defaults.priority()).orElse(4);
         requireNonBlank("destination", Optional.of(destination));
         requireNonBlank("schema", schema);
         requireNonBlank("client-id", clientId);
-        requireNonBlank("message-selector", selector);
-        requireNonBlank("subscription-name", subscription);
-        requireNonBlank("recipient-name", recipient);
-        requireMillis("receive-timeout", receiveTimeout, false);
         requireMillis("close-timeout", closeTimeout, false);
-        requireMillis("time-to-live", timeToLive, true);
-        // The Oracle AQ JDBC enqueue path narrows milliseconds to an int before converting to seconds.
-        if (timeToLive.compareTo(Duration.ofMillis(Integer.MAX_VALUE)) > 0) {
-            throw new IllegalArgumentException("time-to-live must not exceed 2147483647 milliseconds");
-        }
-        if (maxLobCharacters < 1) {
-            throw new IllegalArgumentException("max-lob-characters must be greater than zero");
-        }
-        if (deliveryMode != DeliveryMode.PERSISTENT && deliveryMode != DeliveryMode.NON_PERSISTENT) {
-            throw new IllegalArgumentException("delivery-mode must be 1 (nonpersistent) or 2 (persistent)");
-        }
-        if (priority < 0 || priority > 9) {
-            throw new IllegalArgumentException("priority must be between 0 and 9");
-        }
         if (receiving) {
+            requireNonBlank("message-selector", selector);
+            requireNonBlank("subscription-name", subscription);
+            requireNonBlank("recipient-name", recipient);
+            requireMillis("receive-timeout", receiveTimeout, false);
+            if (maxLobCharacters < 1) {
+                throw new IllegalArgumentException("max-lob-characters must be greater than zero");
+            }
             if (destinationType == AqDestinationType.QUEUE
                     && (durable || noLocal || subscription.isPresent() || recipient.isPresent())) {
                 throw new IllegalArgumentException("AQ subscriptions, recipient-name, and no-local require "
@@ -162,6 +151,18 @@ record AqRuntimeConfig(String channelName,
             }
             if (recipient.isPresent() && noLocal) {
                 throw new IllegalArgumentException("no-local cannot be combined with recipient-name");
+            }
+        } else {
+            requireMillis("time-to-live", timeToLive, true);
+            // The Oracle AQ JDBC enqueue path narrows milliseconds to an int before converting to seconds.
+            if (timeToLive.compareTo(Duration.ofMillis(Integer.MAX_VALUE)) > 0) {
+                throw new IllegalArgumentException("time-to-live must not exceed 2147483647 milliseconds");
+            }
+            if (deliveryMode != DeliveryMode.PERSISTENT && deliveryMode != DeliveryMode.NON_PERSISTENT) {
+                throw new IllegalArgumentException("delivery-mode must be 1 (nonpersistent) or 2 (persistent)");
+            }
+            if (priority < 0 || priority > 9) {
+                throw new IllegalArgumentException("priority must be between 0 and 9");
             }
         }
         return new AqRuntimeConfig(channelName,

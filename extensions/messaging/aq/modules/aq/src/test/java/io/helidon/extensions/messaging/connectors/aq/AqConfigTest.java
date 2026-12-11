@@ -288,6 +288,19 @@ class AqConfigTest {
     }
 
     @Test
+    void testOnlyEffectiveChannelDirectionIsValidated() {
+        var defaults = AqConnectorConfig.builder(defaults())
+                .receiveTimeout(Duration.ZERO)
+                .timeToLive(Duration.ofDays(30))
+                .buildPrototype();
+        Duration valid = Duration.ofSeconds(1);
+        var incoming = AqIncomingConfig.builder(incoming()).receiveTimeout(valid).build();
+        var outgoing = AqOutgoingConfig.builder(outgoing()).timeToLive(valid).build();
+        assertThat(AqRuntimeConfig.incoming(defaults, incoming).receiveTimeout(), is(valid));
+        assertThat(AqRuntimeConfig.outgoing(defaults, outgoing).timeToLive(), is(valid));
+    }
+
+    @Test
     void testTimeToLiveRange() {
         Duration maximum = Duration.ofMillis(Integer.MAX_VALUE);
         for (Duration ttl : List.of(Duration.ZERO, Duration.ofMillis(1), Duration.ofMillis(500),
