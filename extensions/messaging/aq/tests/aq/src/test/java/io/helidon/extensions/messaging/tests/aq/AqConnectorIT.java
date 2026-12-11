@@ -415,6 +415,27 @@ class AqConnectorIT {
     void immediateMessagesOvertakeDelayedGenericAndAqMessages() throws Exception {
         Receiver receiver = new Receiver();
         ServiceRegistryManager manager = runtime("DELAY_TEXT_QUEUE", "", "", receiver);
+        // Both messages remain ineligible for the entire test, even if the immediate enqueue is slow.
+        Duration delay = Duration.ofHours(1);
+        Message<String> generic = Message.builder("generic delayed")
+                .localMetadata(AqMessage.DELIVERY_DELAY_METADATA, MessageHeaderValue.IntegerValue.create(delay.toSeconds()))
+                .build();
+        AqMessage<String> aq = AqMessage.builder("AQ delayed").deliveryDelay(delay).build();
+        messaging(manager).emitBatch("outgoing", MessageBatch.create(List.of(generic, aq)));
+        messaging(manager).emit("outgoing", Message.create("immediate"));
+
+        assertThat(receiver.await().entity(), is("immediate"));
+        try (var connection = database.dataSource().getConnection(); var statement = connection.createStatement();
+             var result = statement.executeQuery("SELECT COUNT(*) FROM AQ$DELAY_TEXT_TAB WHERE DELAY > SYSDATE")) {
+            assertThat(result.next(), is(true));
+            assertThat("both delayed messages must have a future delivery time", result.getInt(1), is(2));
+        }
+    }
+
+    @Test
+    void forwardingReceivedMessagesDoesNotReapplyDeliveryDelay() throws Exception {
+        Receiver receiver = new Receiver();
+        ServiceRegistryManager manager = runtime("TEXT_QUEUE", "", "", receiver);
         Message<String> generic = Message.builder("generic delayed")
                 .localMetadata(AqMessage.DELIVERY_DELAY_METADATA, MessageHeaderValue.IntegerValue.create(5))
                 .localMetadata("private", "secret")
@@ -422,10 +443,6 @@ class AqConnectorIT {
         AqMessage<String> aq = AqMessage.builder("AQ delayed").deliveryDelay(Duration.ofSeconds(5)).build();
         messaging(manager).emitBatch("outgoing", MessageBatch.create(List.of(generic, aq)));
 
-        assertThat("delayed messages must not be ready immediately", receiver.messages.poll(200, TimeUnit.MILLISECONDS),
-                   nullValue());
-        messaging(manager).emit("outgoing", Message.create("immediate"));
-        assertThat(receiver.await().entity(), is("immediate"));
         List<AqMessage<?>> delayed = List.of(receiver.await(), receiver.await());
         assertThat(delayed.stream().map(Message::entity).toList(), containsInAnyOrder("generic delayed", "AQ delayed"));
         for (AqMessage<?> received : delayed) {
@@ -435,9 +452,9 @@ class AqConnectorIT {
         }
 
         messaging(manager).emit("outgoing", delayed.getFirst());
-        AqMessage<?> forwarded = receiver.messages.poll(2, TimeUnit.SECONDS);
-        assertThat("forwarding must not restart the original five-second delay", forwarded, notNullValue());
+        AqMessage<?> forwarded = receiver.await();
         assertThat(forwarded.entity(), is(delayed.getFirst().entity()));
+        assertThat(metadataInteger(forwarded, AqMessage.RECEIVED_DELIVERY_DELAY_METADATA), is(0L));
     }
 
     @Test
