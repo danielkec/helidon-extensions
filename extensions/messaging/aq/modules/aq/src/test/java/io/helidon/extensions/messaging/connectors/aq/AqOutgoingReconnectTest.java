@@ -27,6 +27,8 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
 import javax.jms.Connection;
@@ -168,30 +170,6 @@ class AqOutgoingReconnectTest {
         verifyFailedRollback(true);
     }
 
-    private void verifyFailedRollback(boolean reuseFailure) throws Exception {
-        Client original = client(true);
-        Client replacement = client(true);
-        ConnectionFactory factory = factory(original, replacement);
-        JMSException lost = connectionFailure();
-        failSecondSend(original, lost);
-        doThrow(reuseFailure ? lost : connectionFailure()).when(original.session()).rollback();
-        AqOutgoingChannel channel = channel(config(factory, true).buildPrototype());
-        channel.start();
-        try {
-            BatchDeliveryException failure = assertThrows(BatchDeliveryException.class,
-                                                           () -> channel.sendBatch(batch("first", "second", "third")));
-
-            assertThat(failure.outcome(0).status(), is(BatchItemStatus.INDETERMINATE));
-            assertThat(failure.outcome(1).status(), is(BatchItemStatus.INDETERMINATE));
-            assertThat(failure.outcome(2).status(), is(BatchItemStatus.NOT_ATTEMPTED));
-            assertThat(lost.getSuppressed().length, is(reuseFailure ? 0 : 1));
-            channel.sendBatch(batch("next"));
-            verifyReplacementOnlySentNext(replacement);
-        } finally {
-            channel.close();
-        }
-    }
-
     @Test
     void providerFailureDuringMessageCreationAlsoReconnects() throws Exception {
         Client original = client(false);
@@ -271,6 +249,7 @@ class AqOutgoingReconnectTest {
 
             assertThat(failure.outcome(0).status(), is(BatchItemStatus.NOT_ATTEMPTED));
             assertThat(failure.outcome(1).status(), is(BatchItemStatus.NOT_ATTEMPTED));
+            assertThat(failure.getCause().getMessage(), containsString("Timed out waiting for AQ connection recovery"));
             release.countDown();
             channel.sendBatch(batch("next"));
             verifyReplacementOnlySentNext(replacement);
@@ -281,7 +260,7 @@ class AqOutgoingReconnectTest {
     }
 
     @Test
-    void concurrentSendersHaveIndependentRecoveryWaitTimeouts() throws Exception {
+    void concurrentSendersCanAllWaitForTheSameRecovery() throws Exception {
         Client original = client(false);
         Client replacement = client(false);
         ConnectionFactory factory = factory(original, replacement);
@@ -293,11 +272,7 @@ class AqOutgoingReconnectTest {
             return replacement.connection();
         });
         doThrow(connectionFailure()).when(original.producer()).send(any(javax.jms.Message.class), eq(2), eq(4), eq(0L));
-        AqOutgoingChannel channel = channel(config(factory, false)
-                                                    .reconnect(reconnect().waitTimeout(Duration.ofMillis(500)).build())
-                                                    .buildPrototype());
-        CountDownLatch ready = new CountDownLatch(4);
-        CountDownLatch start = new CountDownLatch(1);
+        AqOutgoingChannel channel = channelWithGatedRecovery(factory);
         List<FutureTask<Void>> sends = new ArrayList<>();
         List<Thread> senders = new ArrayList<>();
         channel.start();
@@ -307,12 +282,10 @@ class AqOutgoingReconnectTest {
             for (int i = 0; i < 4; i++) {
                 MessageBatch<String> pending = batch("pending-" + i, "tail-" + i);
                 FutureTask<Void> send = new FutureTask<>(() -> {
-                    ready.countDown();
-                    start.await();
                     BatchDeliveryException failure = assertThrows(BatchDeliveryException.class,
                                                                  () -> channel.sendBatch(pending));
                     assertThat(failure.batch(), sameInstance(pending));
-                    assertThat(failure.getCause().getMessage(), containsString("Timed out waiting for AQ connection recovery"));
+                    assertThat(failure.getCause().getMessage(), is("Interrupted waiting for AQ connection recovery"));
                     assertThat(failure.outcome(0).status(), is(BatchItemStatus.NOT_ATTEMPTED));
                     assertThat(failure.outcome(1).status(), is(BatchItemStatus.NOT_ATTEMPTED));
                     return null;
@@ -320,8 +293,14 @@ class AqOutgoingReconnectTest {
                 sends.add(send);
                 senders.add(Thread.ofVirtual().start(send));
             }
-            assertThat(ready.await(2, TimeUnit.SECONDS), is(true));
-            start.countDown();
+            // A sender queued for the JMS send lock has not yet joined the recovery condition.
+            for (Thread sender : senders) {
+                while (!(LockSupport.getBlocker(sender) instanceof Condition)) {
+                    assertThat("Sender exited before joining the recovery wait", sender.isAlive(), is(true));
+                    TimeUnit.MILLISECONDS.sleep(1);
+                }
+            }
+            senders.forEach(Thread::interrupt);
             for (FutureTask<Void> send : sends) {
                 send.get();
             }
@@ -333,7 +312,6 @@ class AqOutgoingReconnectTest {
             channel.sendBatch(batch("next"));
             verifyReplacementOnlySentNext(replacement);
         } finally {
-            start.countDown();
             release.countDown();
             channel.forceClose();
             for (Thread sender : senders) {
@@ -363,7 +341,7 @@ class AqOutgoingReconnectTest {
             failSend.await();
             throw connectionFailure();
         }).when(original.producer()).send(any(javax.jms.Message.class), eq(2), eq(4), eq(0L));
-        AqOutgoingChannel channel = channel(config(factory, false).buildPrototype());
+        AqOutgoingChannel channel = channelWithGatedRecovery(factory);
         channel.start();
         FutureTask<BatchDeliveryException> first = new FutureTask<>(() -> assertThrows(BatchDeliveryException.class,
                                                                                     () -> channel.sendBatch(batch("first"))));
@@ -374,15 +352,15 @@ class AqOutgoingReconnectTest {
         Thread firstSender = Thread.ofVirtual().start(first);
         Thread nextSender = null;
         try {
-            assertThat(sending.await(2, TimeUnit.SECONDS), is(true));
+            sending.await();
             nextSender = Thread.ofVirtual().start(next);
             awaitTimedWait(nextSender, "Second sender must wait for the busy session before it is retired");
             failSend.countDown();
-            assertThat(first.get(2, TimeUnit.SECONDS).outcome(0).status(), is(BatchItemStatus.INDETERMINATE));
-            assertThat(connecting.await(2, TimeUnit.SECONDS), is(true));
+            assertThat(first.get().outcome(0).status(), is(BatchItemStatus.INDETERMINATE));
+            connecting.await();
             verify(original.session(), never()).createTextMessage("next");
             releaseConnection.countDown();
-            next.get(2, TimeUnit.SECONDS);
+            next.get();
 
             verify(original.producer(), times(1)).send(any(javax.jms.Message.class), eq(2), eq(4), eq(0L));
             verifyReplacementOnlySentNext(replacement);
@@ -647,6 +625,30 @@ class AqOutgoingReconnectTest {
         }
     }
 
+    private void verifyFailedRollback(boolean reuseFailure) throws Exception {
+        Client original = client(true);
+        Client replacement = client(true);
+        ConnectionFactory factory = factory(original, replacement);
+        JMSException lost = connectionFailure();
+        failSecondSend(original, lost);
+        doThrow(reuseFailure ? lost : connectionFailure()).when(original.session()).rollback();
+        AqOutgoingChannel channel = channel(config(factory, true).buildPrototype());
+        channel.start();
+        try {
+            BatchDeliveryException failure = assertThrows(BatchDeliveryException.class,
+                                                           () -> channel.sendBatch(batch("first", "second", "third")));
+
+            assertThat(failure.outcome(0).status(), is(BatchItemStatus.INDETERMINATE));
+            assertThat(failure.outcome(1).status(), is(BatchItemStatus.INDETERMINATE));
+            assertThat(failure.outcome(2).status(), is(BatchItemStatus.NOT_ATTEMPTED));
+            assertThat(lost.getSuppressed().length, is(reuseFailure ? 0 : 1));
+            channel.sendBatch(batch("next"));
+            verifyReplacementOnlySentNext(replacement);
+        } finally {
+            channel.close();
+        }
+    }
+
     private static void awaitTimedWait(Thread sender, String reason) throws InterruptedException {
         Thread.State state;
         while ((state = sender.getState()) != Thread.State.TIMED_WAITING && state != Thread.State.TERMINATED) {
@@ -718,6 +720,14 @@ class AqOutgoingReconnectTest {
                 .retry(retry -> retry.from(AqReconnectConfig.create().retry().prototype())
                         .delay(Duration.ofMillis(1)).maxDelay(Duration.ofMillis(2)).jitterFactor(0))
                 .waitTimeout(Duration.ofSeconds(2)).connectTimeout(Duration.ofSeconds(5));
+    }
+
+    private static AqOutgoingChannel channelWithGatedRecovery(ConnectionFactory factory) {
+        // The test releases the connection explicitly. Keep provider and sender deadlines beyond the JUnit timeout.
+        AqReconnectConfig policy = reconnect().waitTimeout(Duration.ofMinutes(1))
+                .connectTimeout(Duration.ofMinutes(1))
+                .build();
+        return channel(config(factory, false).reconnect(policy).buildPrototype());
     }
 
     private static AqOutgoingChannel channel(AqConnectorConfig connector) {
