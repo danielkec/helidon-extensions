@@ -72,18 +72,40 @@ class AqMessageTest {
         byte[] bytes = {1, 2};
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("binary", bytes);
-        AqOutgoingMessage<Map<String, Object>> built = AqMessage.builder(payload).build();
-        AqOutgoingMessage<Map<String, Object>> supplied = AqOutgoingMessage.create(
-                AqMessage.builder(payload).correlationId("consumer").buildPrototype());
+        var built = AqOutgoingMessage.<Map<String, Object>>builder().entity(payload).build();
+        var supplied = AqOutgoingMessage.<Map<String, Object>>create(builder ->
+                builder.entity(payload).correlationId("consumer"));
+        var prototype = AqMessageConfig.<Map<String, Object>>builder().entity(payload).buildPrototype();
+        var fromPrototype = AqOutgoingMessage.create(prototype);
         bytes[0] = 9;
         payload.clear();
         ((byte[]) built.entity().get("binary"))[1] = 8;
+        supplied.entity().clear();
 
         assertThat((byte[]) built.entity().get("binary"), is(new byte[]{1, 2}));
         assertThat((byte[]) supplied.entity().get("binary"), is(new byte[]{1, 2}));
+        assertThat((byte[]) fromPrototype.entity().get("binary"), is(new byte[]{1, 2}));
+        assertThat(fromPrototype.prototype(), sameInstance(prototype));
         assertThat(supplied.correlationId().orElseThrow(), is("consumer"));
         assertThat(supplied.prototype().correlationId(), is(supplied.correlationId()));
-        assertThrows(UnsupportedOperationException.class, () -> supplied.entity().put("new", true));
+    }
+
+    @Test
+    void genericMapBuildersSnapshotImmutableInputs() {
+        byte[] bytes = {1, 2};
+        var one = AqOutgoingMessage.<Map<String, byte[]>>builder().entity(Map.of("key", bytes)).build();
+        var many = AqOutgoingMessage.<Map<String, byte[]>>create(builder -> builder.entity(Map.of("a", bytes, "b", bytes)));
+        var empty = AqMessageConfig.<Map<String, byte[]>>builder().entity(Map.of()).buildPrototype().build();
+        var singleton = AqOutgoingMessage.<Map<String, byte[]>>builder().entity(Collections.singletonMap(null, bytes)).build();
+        var emptyLegacy = AqOutgoingMessage.<Map<String, byte[]>>builder().entity(Collections.emptyMap()).build();
+        bytes[0] = 9;
+        one.entity().get("key")[1] = 8;
+        assertThat(one.entity().get("key"), is(new byte[]{1, 2}));
+        assertThat(many.entity().get("b"), is(new byte[]{1, 2}));
+        assertThat(empty.entity(), is(Map.of()));
+        assertThat(emptyLegacy.entity(), is(Map.of()));
+        assertThat(singleton.entity().get(null), is(new byte[]{1, 2}));
+        assertThrows(UnsupportedOperationException.class, () -> one.entity().clear());
     }
 
     @Test
@@ -192,6 +214,11 @@ class AqMessageTest {
         assertThrows(IllegalArgumentException.class, () -> AqMessage.<HashMap<String, Object>>create(entity));
         assertThrows(UnsupportedOperationException.class, () -> built.entity().put("two", 2));
         assertThrows(IllegalArgumentException.class, () -> AqMessage.<HashMap<String, Object>>builder(entity));
+        var linked = new LinkedHashMap<String, Object>();
+        linked.put("first", null);
+        var concrete = AqOutgoingMessage.<LinkedHashMap<String, Object>>builder().entity(linked).build();
+        linked.clear();
+        assertThat(concrete.entity().firstEntry().getKey(), is("first"));
         var sorted = new TreeMap<String, String>();
         assertThrows(IllegalArgumentException.class, () -> AqOutgoingMessage.<TreeMap<String, String>>builder()
                 .entity(sorted).build());
@@ -200,7 +227,7 @@ class AqMessageTest {
 
         var identity = new IdentityHashMap<List<String>, String>();
         identity.put(new ArrayList<>(List.of("key")), null);
-        identity.put(new ArrayList<>(List.of("key")), "second");
+        identity.put(new ArrayList<>(List.of("key")), null);
         assertThrows(IllegalArgumentException.class, () -> AqMessage.create(identity));
         Object erased = entity;
         assertThrows(IllegalArgumentException.class, () -> AqMessage.builder(erased));

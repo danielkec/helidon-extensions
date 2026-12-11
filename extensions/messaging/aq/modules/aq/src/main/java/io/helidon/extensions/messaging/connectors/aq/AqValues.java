@@ -92,17 +92,42 @@ final class AqValues {
             return copy.asReadOnlyBuffer().order(buffer.order());
         }
         if (value instanceof Map<?, ?> map) {
-            // Application maps may need conversion before the mapper checks native MapMessage constraints.
-            Map<Object, Object> result = new LinkedHashMap<>();
-            map.forEach((key, item) -> {
-                if (result.containsKey(key)) {
-                    throw new IllegalArgumentException("AQ map snapshot requires keys distinct under equals and hashCode");
-                }
-                result.put(key, item instanceof byte[] bytes ? bytes.clone() : item);
-            });
-            return Collections.unmodifiableMap(result);
+            return Collections.unmodifiableMap(copyMap(map));
         }
         return value;
+    }
+
+    static Object outgoingBody(Object value) {
+        if (!(value instanceof Map<?, ?> map)) {
+            return body(value);
+        }
+        // The builder erases T. A copy assignable to the input's runtime class is also assignable to T.
+        var type = map.getClass();
+        if (map == Collections.emptyMap()) {
+            return map;
+        }
+        var copy = copyMap(map);
+        if (type.isInstance(copy)) {
+            return copy;
+        }
+        var readOnly = Collections.unmodifiableMap(copy);
+        if (type.isInstance(readOnly)) {
+            return readOnly;
+        }
+        if (!copy.containsKey(null) && !copy.containsValue(null)) {
+            var immutable = Map.copyOf(copy);
+            if (type.isInstance(immutable)) {
+                return immutable;
+            }
+        }
+        if (copy.size() == 1) {
+            var entry = copy.firstEntry();
+            var singleton = Collections.singletonMap(entry.getKey(), entry.getValue());
+            if (type.isInstance(singleton)) {
+                return singleton;
+            }
+        }
+        throw new IllegalArgumentException("Use AqMessage.builder(map) or AqMessage.create(map) for " + type.getName());
     }
 
     static Object mapValue(Object value) {
@@ -180,6 +205,18 @@ final class AqValues {
         } catch (IOException e) {
             throw new MessagingException("Cannot snapshot AQ object payload", e);
         }
+    }
+
+    private static LinkedHashMap<Object, Object> copyMap(Map<?, ?> map) {
+        var copy = new LinkedHashMap<Object, Object>();
+        map.forEach((key, item) -> {
+            int previousSize = copy.size();
+            copy.put(key, item instanceof byte[] bytes ? bytes.clone() : item);
+            if (copy.size() == previousSize) {
+                throw new IllegalArgumentException("AQ map snapshot requires keys distinct under equals and hashCode");
+            }
+        });
+        return copy;
     }
 
     private static MessageHeaderValue header(Object value) {

@@ -185,8 +185,10 @@ A received ObjectMessage that was not passed through an incoming converter retai
 non-object payload.
 
 Use `AqMessage.builder(map)` or `AqMessage.create(map)` to construct a map envelope. Both infer `Map<K, V>`
-even for a concrete map argument. A generic builder rejects map entities whose concrete type cannot represent
-the read-only snapshot. Snapshot keys must be distinct under `equals` and `hashCode`. A map containing distinct
+even for a concrete map argument and return a read-only map from `entity()`. The generic builder, consumer factory
+and prototype also accept `Map.of(...)`, `HashMap` and `LinkedHashMap` payloads directly. Each read of a mutable
+map supplied this way returns a separate, mutable copy. If the builder cannot preserve the concrete map type,
+use the map-specific factories. Snapshot keys must be distinct under `equals` and `hashCode`. A map containing distinct
 identity keys that compare equal is rejected during snapshot creation.
 For buffers, declare the entity type as `ByteBuffer`; snapshots do not retain a concrete buffer subclass. Bytes-message
 mapping sends the buffer's remaining bytes without advancing its position.
