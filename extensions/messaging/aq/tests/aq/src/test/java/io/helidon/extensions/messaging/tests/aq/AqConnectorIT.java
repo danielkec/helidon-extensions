@@ -522,14 +522,20 @@ class AqConnectorIT {
     @Test
     @EnabledIfSystemProperty(named = "aq.test.xml", matches = "true")
     void xmlMessagesSupportDeliveryDelay() throws Exception {
-        Receiver receiver = new Receiver();
-        ServiceRegistryManager manager = runtime("DELAY_XML_QUEUE", "payload-type: XML", "", receiver);
+        ServiceRegistryManager sender = runtime("DELAY_XML_QUEUE", "payload-type: XML", "", null);
         AqXml payload = AqXml.create("<event>delayed XML</event>");
         String exceptionQueue = database.schema() + ".XML_EXCEPTION_QUEUE";
-        messaging(manager).emit("outgoing", AqMessage.builder(payload).deliveryDelay(Duration.ofSeconds(3))
+        messaging(sender).emit("outgoing", AqMessage.builder(payload).deliveryDelay(Duration.ofSeconds(3))
                 .exceptionQueue(exceptionQueue).build());
 
-        assertThat(receiver.messages.poll(200, TimeUnit.MILLISECONDS), nullValue());
+        // Inspect the persisted schedule before starting the consumer, even if the delay has already elapsed.
+        try (var connection = database.dataSource().getConnection(); var statement = connection.createStatement();
+             var result = statement.executeQuery("SELECT ROUND((DELAY - ENQ_TIME) * 86400) FROM AQ$DELAY_XML_TAB")) {
+            assertThat(result.next(), is(true));
+            assertThat("scheduled XML delivery delay in seconds", result.getInt(1), is(3));
+        }
+        Receiver receiver = new Receiver();
+        runtime("DELAY_XML_QUEUE", "payload-type: XML", "", receiver);
         AqMessage<?> received = receiver.await();
         assertThat(received.entity(), instanceOf(AqXml.class));
         var document = DocumentBuilderFactory.newInstance().newDocumentBuilder()
