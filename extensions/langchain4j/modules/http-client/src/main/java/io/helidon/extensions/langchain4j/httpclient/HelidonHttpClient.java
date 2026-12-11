@@ -131,12 +131,7 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
             if (!call.attach(response)) {
                 throw new IllegalStateException("HTTP client is closed");
             }
-            byte[] body = response.inputStream().readAllBytes();
-            int status = response.status().code();
-            if (status < 200 || status >= 300) {
-                throw new HttpException(status, new String(body, StandardCharsets.UTF_8));
-            }
-            return successful(response, body);
+            return readResponse(response);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } finally {
@@ -165,12 +160,7 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
                 if (!call.attach(response)) {
                     return;
                 }
-                byte[] body = response.inputStream().readAllBytes();
-                int status = response.status().code();
-                if (status < 200 || status >= 300) {
-                    throw new HttpException(status, new String(body, StandardCharsets.UTF_8));
-                }
-                SuccessfulHttpResponse success = successful(response, body);
+                SuccessfulHttpResponse success = readResponse(response);
                 if (call.claimResult()) {
                     result.complete(success);
                 }
@@ -289,10 +279,23 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
                 .build();
     }
 
+    private static SuccessfulHttpResponse readResponse(HttpClientResponse response) throws IOException {
+        int status = response.status().code();
+        if (status < 200 || status >= 300) {
+            throw httpError(status, response, false);
+        }
+        return successful(response, response.inputStream().readAllBytes());
+    }
+
     private static HttpException httpError(int status, HttpClientResponse response) {
+        return httpError(status, response, true);
+    }
+
+    private static HttpException httpError(int status, HttpClientResponse response, boolean limitBody) {
         byte[] body;
         try {
-            body = response.inputStream().readNBytes(MAX_ERROR_BODY_SIZE);
+            InputStream input = response.inputStream();
+            body = limitBody ? input.readNBytes(MAX_ERROR_BODY_SIZE) : input.readAllBytes();
         } catch (IOException | RuntimeException cause) {
             HttpException error = new HttpException(status, "Failed to read HTTP error response body");
             error.initCause(cause);

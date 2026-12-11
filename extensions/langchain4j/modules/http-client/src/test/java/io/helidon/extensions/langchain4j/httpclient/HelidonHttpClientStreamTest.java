@@ -32,6 +32,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
@@ -68,6 +69,7 @@ import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class HelidonHttpClientStreamTest {
     private static final int BURST_EVENTS = 17_000;
@@ -615,6 +617,42 @@ class HelidonHttpClientStreamTest {
         client.execute(request("/error"), new DefaultServerSentEventParser(), failed::complete);
 
         assertTruncatedError(failed.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void truncatedErrorBodyPreservesStatusForBlockingRequest() throws Exception {
+        startTruncatedErrorServer();
+        startClient();
+
+        assertTruncatedError(assertThrows(HttpException.class, () -> client.execute(request("/error"))));
+    }
+
+    @Test
+    void truncatedErrorBodyPreservesStatusForAsyncRequest() throws Exception {
+        startTruncatedErrorServer();
+        startClient();
+
+        var result = client.executeAsync(request("/error"));
+        var failure = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
+        assertTruncatedError(failure.getCause());
+    }
+
+    @Test
+    void completeErrorBodyIsPreservedForBlockingAndAsyncRequests() throws Exception {
+        String body = "é".repeat(40_000);
+        startServer(exchange -> respond(exchange, 503, body));
+        startClient();
+
+        var failure = assertThrows(HttpException.class, () -> client.execute(request("/error")));
+        assertThat(failure.statusCode(), is(503));
+        assertThat(failure.getMessage(), is(body));
+
+        var result = client.executeAsync(request("/error"));
+        var asyncFailure = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
+        assertThat(asyncFailure.getCause(), instanceOf(HttpException.class));
+        var error = (HttpException) asyncFailure.getCause();
+        assertThat(error.statusCode(), is(503));
+        assertThat(error.getMessage(), is(body));
     }
 
     private static void assertTruncatedError(Object terminal) {
