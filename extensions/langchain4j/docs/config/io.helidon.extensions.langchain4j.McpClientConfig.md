@@ -36,7 +36,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>WebClientConfig</code>
 </td>
-<td>Native Helidon WebClient configuration, including services, TLS and timeouts. Defaults to a 60-second connect timeout, no read timeout and no redirects. The factory owns the WebClient created from this configuration.</td>
+<td>Native Helidon WebClient configuration, including services, TLS and timeouts. Defaults to a 60-second connect timeout, the WebClient read timeout (30 seconds in Helidon 27.0.0) and no redirects. Set <code>web-client.read-timeout</code> to a longer positive duration for streams with longer pauses between reads. The factory owns the WebClient created from this configuration.</td>
 </tr>
 <tr>
 <td>

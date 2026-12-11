@@ -124,7 +124,7 @@ public class McpClientConfigTest {
                 .webClientConfig();
         assertThat(config.followRedirects(), is(false));
         assertThat(config.connectTimeout(), optionalValue(is(Duration.ofSeconds(60))));
-        assertThat(config.readTimeout(), optionalValue(is(Duration.ZERO)));
+        assertThat(config.socketOptions().readTimeout(), is(Duration.ofSeconds(30)));
     }
 
     @Test
@@ -147,7 +147,7 @@ public class McpClientConfigTest {
         assertThat(contextService.prototype().records().getFirst().classifier(), optionalValue(is("bearer")));
         assertThat(config.webClientConfig().followRedirects(), is(false));
         assertThat(config.webClientConfig().connectTimeout(), optionalValue(is(Duration.ofSeconds(60))));
-        assertThat(config.webClientConfig().readTimeout(), optionalValue(is(Duration.ZERO)));
+        assertThat(config.webClientConfig().socketOptions().readTimeout(), is(Duration.ofSeconds(30)));
     }
 
     @Test
@@ -162,6 +162,18 @@ public class McpClientConfigTest {
         assertThat(config.webClientConfig().followRedirects(), is(true));
         assertThat(config.webClientConfig().connectTimeout(), optionalValue(is(Duration.ofSeconds(5))));
         assertThat(config.webClientConfig().readTimeout(), optionalValue(is(Duration.ofSeconds(20))));
+        assertThat(config.webClientConfig().socketOptions().readTimeout(), is(Duration.ofSeconds(20)));
+    }
+
+    @Test
+    void testNativeSocketReadTimeoutOverride() {
+        var config = McpClientConfig.create(Config.just("""
+                uri: http://localhost/mcp
+                web-client:
+                  socket-options:
+                    read-timeout: PT2M
+                """, APPLICATION_YAML));
+        assertThat(config.webClientConfig().socketOptions().readTimeout(), is(Duration.ofMinutes(2)));
     }
 
     @Test

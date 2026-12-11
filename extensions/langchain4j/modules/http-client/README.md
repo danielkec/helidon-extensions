@@ -30,10 +30,11 @@ provider to the application's dependencies:
 ```
 
 For a modular application, add `requires io.helidon.webclient.http2;` to its
-`module-info.java`. WebClient then offers `h2` during TLS negotiation. With Helidon
-27.0.0, also set a positive `web-client.read-timeout`: the HTTP/2 provider treats
-the MCP default of `PT0S` as an immediate stream timeout. Choose an interval long
-enough for your endpoint's longest expected pause between response data.
+`module-info.java`. WebClient then offers `h2` during TLS negotiation.
+Helidon 27.0.0 defaults to a 30-second read timeout for HTTP/1.1 and HTTP/2.
+For streams with longer pauses between reads, configure a longer positive duration.
+An explicit `PT0S` can cause premature timeouts on reused HTTP/1.1 connections
+and immediate stream timeouts on HTTP/2.
 
 ```yaml
 langchain4j:
@@ -41,7 +42,7 @@ langchain4j:
     tools:
       uri: https://tools.example.com/mcp
       web-client:
-        read-timeout: PT10S
+        read-timeout: PT2M
 ```
 
 ## MCP context and header propagation
@@ -86,9 +87,9 @@ server that requires it returns HTTP 401. The example disables those checks with
 `auto-health-check: false`. See [LangChain4j issue #6984](https://github.com/langchain4j/langchain4j/issues/6984).
 
 The native WebClient configuration accepts its usual services, timeouts and TLS options.
-MCP defaults to a 60-second connect timeout, no read timeout for long-lived streams,
-and no redirects. Configuring services preserves these defaults; explicit native
-options override them. The existing MCP-level `tls` setting remains supported and,
+MCP sets a 60-second connect timeout, uses the WebClient read timeout and disables
+redirects. Configuring services preserves these defaults. Explicit native options
+override them. The existing MCP-level `tls` setting remains supported and,
 when enabled, takes precedence over `web-client.tls`.
 
 The adapter can also be used directly with an application-owned WebClient:

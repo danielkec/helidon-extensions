@@ -68,8 +68,6 @@ class Http2McpClientTest {
                           uri: https://localhost:%d/cli
                           initialization-timeout: PT5S
                           auto-health-check: false
-                          web-client:
-                            read-timeout: PT10S
                           tls:
                             trust-all: true
                     """.formatted(server.port()), APPLICATION_YAML);

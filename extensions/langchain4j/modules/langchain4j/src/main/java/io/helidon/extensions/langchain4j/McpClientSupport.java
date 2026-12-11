@@ -35,7 +35,6 @@ final class McpClientSupport {
     static WebClientConfig createWebClientConfig(Config config) {
         return WebClientConfig.builder()
                 .connectTimeout(Duration.ofSeconds(60))
-                .readTimeout(Duration.ZERO)
                 .followRedirects(false)
                 .config(config)
                 .buildPrototype();

@@ -240,14 +240,15 @@ langchain4j:
 Configured MCP clients use Helidon WebClient for Streamable HTTP connections.
 Applications upgrading from the JDK transport that need HTTP/2 over TLS must add
 `io.helidon.webclient:helidon-webclient-http2`. For modular applications, declare
-`requires io.helidon.webclient.http2;` in `module-info.java`. With Helidon
-27.0.0, set a positive `web-client.read-timeout` for HTTP/2 streams. See the
+`requires io.helidon.webclient.http2;` in `module-info.java`. See the
 [HTTP/2 configuration example](../modules/http-client/README.md#connecting-to-an-http2-endpoint).
 Configure its native services, TLS and timeouts under the client's `web-client`
-node. MCP defaults to a 60-second connect timeout, no read timeout for
-long-lived streams, and no redirects; explicit native options override these
-defaults. For example, to propagate the authenticated inbound bearer token and
-create outbound tracing spans:
+node. MCP defaults to a 60-second connect timeout and disables redirects.
+HTTP/1.1 and HTTP/2 use the WebClient read timeout of 30 seconds in Helidon 27.0.0.
+For long-lived streams, set `web-client.read-timeout` to a positive duration
+longer than the longest expected pause between reads.
+The following configuration propagates the authenticated inbound bearer token and
+creates outbound tracing spans.
 
 ```yaml [application.yaml]
 langchain4j:

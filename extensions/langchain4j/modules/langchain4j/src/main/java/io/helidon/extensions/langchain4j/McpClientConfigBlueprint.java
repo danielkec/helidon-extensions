@@ -70,9 +70,9 @@ interface McpClientConfigBlueprint {
     /**
      * Native WebClient configuration, including services for security, context propagation,
      * and tracing. The factory owns the WebClient created from this configuration.
-     * The default disables redirects and the read timeout for long-lived MCP streams,
-     * and uses a 60-second connect timeout. Configuring individual native properties
-     * preserves these MCP defaults for properties that are not specified.
+     * The default disables redirects, sets a 60-second connect timeout and uses the
+     * WebClient read timeout (30 seconds in Helidon 27.0.0). Set {@code web-client.read-timeout}
+     * to a longer positive duration for streams with longer pauses between reads.
      *
      * @return configuration of the MCP HTTP client
      */
