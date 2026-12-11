@@ -401,12 +401,12 @@ final class AqMessageMapper {
         }
         if (value instanceof Struct struct) {
             return AqAdt.create(struct.getSQLTypeName(),
-                                detachAttributes(struct.getAttributes(), maxBodyBytes, maxLobCharacters));
+                                detachAttributes(struct.getAttributes(Map.of()), maxBodyBytes, maxLobCharacters));
         }
         if (value instanceof OracleArray array) {
             try (SqlResource _ = array::free) {
                 return AqAdt.createArray(array.getSQLTypeName(),
-                                         detachAttributes(array.getArray(), maxBodyBytes, maxLobCharacters));
+                                         detachAttributes(array.getArray(Map.of()), maxBodyBytes, maxLobCharacters));
             }
         }
         if (value instanceof Blob blob) {

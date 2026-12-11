@@ -26,6 +26,7 @@ import java.sql.Struct;
 import java.sql.Types;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import javax.jms.JMSException;
 
@@ -112,7 +113,7 @@ class AqLobTest {
         Struct nested = struct("APP.LOB_VALUE", blob, clob, national);
         OracleArray array = mock(OracleArray.class);
         when(array.getSQLTypeName()).thenReturn("APP.LOB_VALUES");
-        when(array.getArray()).thenReturn(new Object[]{nested});
+        when(array.getArray(Map.of())).thenReturn(new Object[]{nested});
 
         OracleData data = detach(struct("APP.ENVELOPE", array), 4);
         content[0] = 9;
@@ -254,7 +255,7 @@ class AqLobTest {
         Struct first = struct("APP.VALUE", blob);
         Struct second = struct("APP.VALUE", sibling);
         when(array.getSQLTypeName()).thenReturn("APP.VALUES");
-        when(array.getArray()).thenReturn(new Object[]{first, second});
+        when(array.getArray(Map.of())).thenReturn(new Object[]{first, second});
 
         OracleData data = detach(struct("APP.ENVELOPE", array), 4);
         MessagingException failure = assertThrows(MessagingException.class, () -> snapshot(data));
@@ -410,7 +411,7 @@ class AqLobTest {
     private static Struct struct(String typeName, Object... attributes) throws SQLException {
         Struct struct = mock(Struct.class);
         when(struct.getSQLTypeName()).thenReturn(typeName);
-        when(struct.getAttributes()).thenReturn(attributes);
+        when(struct.getAttributes(Map.of())).thenReturn(attributes);
         return struct;
     }
 

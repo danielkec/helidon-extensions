@@ -361,7 +361,7 @@ class AqMessageMapperTest {
         Struct struct = mock(Struct.class);
         byte[] bytes = {1, 2};
         when(struct.getSQLTypeName()).thenReturn("APP.ORDER_TYPE");
-        when(struct.getAttributes()).thenReturn(new Object[]{new BigDecimal("42"), bytes, null});
+        when(struct.getAttributes(Map.of())).thenReturn(new Object[]{new BigDecimal("42"), bytes, null});
         OracleDataFactory factory = (OracleDataFactory) AqMessageMapper.payloadFactory(config(AqPayloadType.ADT, false));
         OracleData data = factory.create(struct, Types.STRUCT);
         bytes[0] = 9;
