@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -293,13 +294,7 @@ class AqOutgoingReconnectTest {
                 sends.add(send);
                 senders.add(Thread.ofVirtual().start(send));
             }
-            // A sender queued for the JMS send lock has not yet joined the recovery condition.
-            for (Thread sender : senders) {
-                while (!(LockSupport.getBlocker(sender) instanceof Condition)) {
-                    assertThat("Sender exited before joining the recovery wait", sender.isAlive(), is(true));
-                    TimeUnit.MILLISECONDS.sleep(1);
-                }
-            }
+            awaitRecoveryWaiters(senders);
             senders.forEach(Thread::interrupt);
             for (FutureTask<Void> send : sends) {
                 send.get();
@@ -438,10 +433,10 @@ class AqOutgoingReconnectTest {
         ConnectionFactory factory = factory(original, replacement);
         doThrow(connectionFailure()).when(original.producer()).send(any(javax.jms.Message.class), eq(2), eq(4), eq(0L));
         when(factory.createConnection()).thenReturn(original.connection()).thenThrow(connectionFailure());
-        CountDownLatch retryScheduled = new CountDownLatch(1);
+        CompletableFuture<Thread> retryWorker = new CompletableFuture<>();
         AqReconnectConfig policy = reconnect()
                 .retry(retry -> retry.from(AqReconnectConfig.create().retry().prototype()).retryPolicy((_, _, _) -> {
-                    retryScheduled.countDown();
+                    retryWorker.complete(Thread.currentThread());
                     return Optional.of(60_000L);
                 }))
                 .waitTimeout(Duration.ofSeconds(30))
@@ -454,7 +449,8 @@ class AqOutgoingReconnectTest {
         List<Thread> senders = new ArrayList<>();
         try {
             assertThrows(BatchDeliveryException.class, () -> channel.sendBatch(batch("first")));
-            assertThat(retryScheduled.await(2, TimeUnit.SECONDS), is(true));
+            Thread worker = retryWorker.get();
+            awaitTimedWait(worker, "Recovery worker must enter retry backoff before close");
             for (int i = 0; i < 4; i++) {
                 MessageBatch<String> pending = batch("pending-" + i);
                 FutureTask<BatchDeliveryException> send = new FutureTask<>(() -> {
@@ -466,12 +462,9 @@ class AqOutgoingReconnectTest {
                 sends.add(send);
                 senders.add(Thread.ofVirtual().start(send));
             }
-            // Backoff exceeds the test timeout, so no connection can become ready. With real batches and no
-            // blocking fixture callbacks, these senders can reach TIMED_WAITING only in the recovery wait.
-            for (Thread sender : senders) {
-                awaitTimedWait(sender, "Each sender must enter the recovery wait before close");
-            }
+            awaitRecoveryWaiters(senders);
             channel.close();
+            worker.join();
             for (FutureTask<BatchDeliveryException> send : sends) {
                 BatchDeliveryException failure = send.get(1, TimeUnit.SECONDS);
                 assertThat(failure.getCause().getMessage(), is("AQ channel recovery has stopped"));
@@ -482,6 +475,7 @@ class AqOutgoingReconnectTest {
             assertThrows(MessagingException.class, () -> channel.sendBatch(batch("after-close")));
         } finally {
             channel.forceClose();
+            retryWorker.thenAccept(Thread::interrupt);
             for (Thread sender : senders) {
                 sender.join(Duration.ofSeconds(2));
                 assertThat(sender.isAlive(), is(false));
@@ -646,6 +640,16 @@ class AqOutgoingReconnectTest {
             verifyReplacementOnlySentNext(replacement);
         } finally {
             channel.close();
+        }
+    }
+
+    private static void awaitRecoveryWaiters(List<Thread> senders) throws InterruptedException {
+        // A sender queued for the JMS send lock has not yet joined the recovery condition.
+        for (Thread sender : senders) {
+            while (!(LockSupport.getBlocker(sender) instanceof Condition)) {
+                assertThat("Sender exited before joining the recovery wait", sender.isAlive(), is(true));
+                TimeUnit.MILLISECONDS.sleep(1);
+            }
         }
     }
 
