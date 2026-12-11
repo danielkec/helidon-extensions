@@ -16,6 +16,7 @@
 
 package io.helidon.extensions.messaging.connectors.aq;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -111,7 +112,7 @@ public sealed interface AqMessage<T> extends Message<T> permits AqOutgoingMessag
 
     /**
      * Create an outgoing message builder.
-     * When setting a map entity, declare its payload type as the Map interface or use {@link #builder(Map)}.
+     * Use {@link #builder(Map)} for map entities so the builder can normalize their type.
      * Buffer entity types must be declared as {@link java.nio.ByteBuffer}, rather than a concrete subclass.
      *
      * @param <T> entity type
@@ -149,7 +150,7 @@ public sealed interface AqMessage<T> extends Message<T> permits AqOutgoingMessag
      */
     // Agreed exception to DEV-GUIDELINES 8.4.4.1: this third overload preserves the Map interface payload type.
     static <K, V> AqMessageConfig.Builder<Map<K, V>> builder(Map<K, V> entity) {
-        return AqMessage.<Map<K, V>>builder().entity(Objects.requireNonNull(entity));
+        return AqMessage.<Map<K, V>>builder().entity(Collections.unmodifiableMap(entity));
     }
 
     /**

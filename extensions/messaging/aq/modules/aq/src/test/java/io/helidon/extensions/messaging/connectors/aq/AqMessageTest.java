@@ -22,9 +22,11 @@ import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 
 import io.helidon.messaging.MessageHeaderValue;
@@ -66,14 +68,13 @@ class AqMessageTest {
     }
 
     @Test
-    void outgoingBuilderAndConsumerFactoriesSnapshotApplicationMaps() {
+    void outgoingMapBuilderAndPrototypeSnapshotApplicationMaps() {
         byte[] bytes = {1, 2};
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("binary", bytes);
-        AqOutgoingMessage<Map<String, Object>> built = AqOutgoingMessage.<Map<String, Object>>builder()
-                .entity(payload).build();
-        AqOutgoingMessage<Map<String, Object>> supplied = AqOutgoingMessage.<Map<String, Object>>create(builder ->
-                builder.entity(payload).correlationId("consumer"));
+        AqOutgoingMessage<Map<String, Object>> built = AqMessage.builder(payload).build();
+        AqOutgoingMessage<Map<String, Object>> supplied = AqOutgoingMessage.create(
+                AqMessage.builder(payload).correlationId("consumer").buildPrototype());
         bytes[0] = 9;
         payload.clear();
         ((byte[]) built.entity().get("binary"))[1] = 8;
@@ -191,6 +192,16 @@ class AqMessageTest {
         assertThrows(IllegalArgumentException.class, () -> AqMessage.<HashMap<String, Object>>create(entity));
         assertThrows(UnsupportedOperationException.class, () -> built.entity().put("two", 2));
         assertThrows(IllegalArgumentException.class, () -> AqMessage.<HashMap<String, Object>>builder(entity));
+        var sorted = new TreeMap<String, String>();
+        assertThrows(IllegalArgumentException.class, () -> AqOutgoingMessage.<TreeMap<String, String>>builder()
+                .entity(sorted).build());
+        var prototype = AqMessageConfig.<TreeMap<String, String>>builder().entity(sorted).buildPrototype();
+        assertThrows(IllegalArgumentException.class, () -> AqOutgoingMessage.create(prototype));
+
+        var identity = new IdentityHashMap<List<String>, String>();
+        identity.put(new ArrayList<>(List.of("key")), null);
+        identity.put(new ArrayList<>(List.of("key")), "second");
+        assertThrows(IllegalArgumentException.class, () -> AqMessage.create(identity));
         Object erased = entity;
         assertThrows(IllegalArgumentException.class, () -> AqMessage.builder(erased));
         assertThrows(NullPointerException.class, () -> AqMessage.builder((Map<String, Object>) null));

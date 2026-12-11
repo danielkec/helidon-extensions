@@ -94,7 +94,12 @@ final class AqValues {
         if (value instanceof Map<?, ?> map) {
             // Application maps may need conversion before the mapper checks native MapMessage constraints.
             Map<Object, Object> result = new LinkedHashMap<>();
-            map.forEach((key, item) -> result.put(key, item instanceof byte[] bytes ? bytes.clone() : item));
+            map.forEach((key, item) -> {
+                if (result.containsKey(key)) {
+                    throw new IllegalArgumentException("AQ map snapshot requires keys distinct under equals and hashCode");
+                }
+                result.put(key, item instanceof byte[] bytes ? bytes.clone() : item);
+            });
             return Collections.unmodifiableMap(result);
         }
         return value;

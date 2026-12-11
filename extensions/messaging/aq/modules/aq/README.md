@@ -177,10 +177,10 @@ A received ObjectMessage that was not passed through an incoming converter retai
 `allow-object-messages: true` on the outgoing channel, including when its converter produces text or another
 non-object payload.
 
-Use `AqMessage.builder(map)`, the `AqMessage.create(Map)` overload, or a no-argument builder with a Map interface
-entity type to construct a map envelope. The Map overload infers `Map<K, V>` even for a concrete map argument.
-Explicitly selecting the generic overload, or passing a map as `Object`, is rejected to avoid promising a concrete
-payload type that the immutable snapshot does not preserve.
+Use `AqMessage.builder(map)` or `AqMessage.create(map)` to construct a map envelope. Both infer `Map<K, V>`
+even for a concrete map argument. A generic builder rejects map entities whose concrete type cannot represent
+the read-only snapshot. Snapshot keys must be distinct under `equals` and `hashCode`. A map containing distinct
+identity keys that compare equal is rejected during snapshot creation.
 For buffers, declare the entity type as `ByteBuffer`; snapshots do not retain a concrete buffer subclass. Bytes-message
 mapping sends the buffer's remaining bytes without advancing its position.
 

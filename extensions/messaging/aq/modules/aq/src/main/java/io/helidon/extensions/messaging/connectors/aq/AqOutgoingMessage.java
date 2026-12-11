@@ -54,7 +54,11 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
 
     private AqOutgoingMessage(AqMessageConfig<T> config) {
         this.prototype = Objects.requireNonNull(config);
-        this.entity = AqValues.body(config.entity());
+        T source = config.entity();
+        this.entity = AqValues.body(source);
+        if (source instanceof Map<?, ?> && !source.getClass().isInstance(entity)) {
+            throw new IllegalArgumentException("Use AqMessage.builder(map) or AqMessage.create(map) for map payloads");
+        }
         this.properties = AqValues.properties(config.properties());
         this.headers = AqValues.headers(properties);
         MessageMetadata.Builder metadata = MessageMetadata.builder();
@@ -99,7 +103,7 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
 
     /**
      * Create an outgoing message builder.
-     * Map entity types must use the Map interface; {@link AqMessage#builder(Map)} supplies that type automatically.
+     * Use {@link AqMessage#builder(Map)} for map entities so the builder can normalize their type.
      * Buffer entity types must use {@link java.nio.ByteBuffer}, rather than a concrete buffer subclass.
      *
      * @param <T> payload type

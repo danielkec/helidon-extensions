@@ -36,7 +36,7 @@ import io.helidon.messaging.MessageHeaderValue;
 @Prototype.CustomMethods(AqMessageSupport.class)
 interface AqMessageConfigBlueprint<T> extends Prototype.Factory<AqOutgoingMessage<T>> {
     /**
-     * Non-null entity. Use the Map interface as the type of map entities.
+     * Non-null entity. Use {@link AqMessage#builder(Map)} for map entities.
      *
      * @return entity
      */
