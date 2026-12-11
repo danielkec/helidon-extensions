@@ -442,10 +442,15 @@ Forwarding it through an AQ outgoing channel configured with `payload-type: JMS`
 which requires a compatible destination. Direct forwarding to an ADT/XML channel fails because there is no typed body;
 application failure handling must construct an appropriate replacement payload if it needs to send to one of those queues.
 
+When a dead-letter envelope has a compatible original body, an ADT or XML channel maps the original message.
+Diagnostic headers added by the dead-letter envelope, such as the source channel, are omitted. The normal
+restrictions on the original message's headers and properties still apply to typed destinations.
+
 The default `transacted: true` gives each channel an AQ local transaction. Successful incoming processing
 commits the dequeue; unhandled failure rolls it back. Outgoing batches commit together on that channel,
-and a send failure rolls back the batch. A commit failure reports an indeterminate outcome because the
-client cannot prove whether the database committed. The Messaging runtime may retry or publish a dead
+and a send failure rolls back the batch. If JMS confirms rollback with `TransactionRolledBackException`
+during commit, all items report `FAILED`. Other commit failures report `INDETERMINATE` because the client
+cannot prove whether the database committed. The Messaging runtime may retry or publish a dead
 letter before reporting processing success; a successfully handled failure can therefore commit the input.
 
 With `transacted: false`, incoming messages use client acknowledgement after processing, and outgoing sends
