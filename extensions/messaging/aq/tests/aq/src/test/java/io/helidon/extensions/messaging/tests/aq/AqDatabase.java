@@ -110,6 +110,41 @@ final class AqDatabase implements AutoCloseable {
         throw new AssertionError("AQ source did not enter the database dequeue wait");
     }
 
+    void killDequeueAndAwaitRollback() throws SQLException, InterruptedException {
+        try (Connection connection = administrator.getConnection();
+             var query = connection.prepareStatement("SELECT s.sid, s.serial#, t.xid FROM v$session s "
+                                                             + "JOIN v$transaction t ON t.addr = s.taddr WHERE s.username = ?")) {
+            query.setString(1, schema);
+            String session;
+            byte[] transaction;
+            try (var rows = query.executeQuery()) {
+                if (!rows.next()) {
+                    throw new AssertionError("Expected the uncommitted AQ dequeue transaction");
+                }
+                session = rows.getInt(1) + "," + rows.getInt(2);
+                transaction = rows.getBytes(3);
+                if (rows.next()) {
+                    throw new AssertionError("Cannot identify the dequeue among multiple active AQ transactions");
+                }
+            }
+            killSession(connection, session);
+            // Oracle can mark a session for termination before undoing its work.
+            try (var active = connection.prepareStatement("SELECT 1 FROM v$transaction WHERE xid = ?")) {
+                active.setBytes(1, transaction);
+                long started = System.nanoTime();
+                do {
+                    try (var rows = active.executeQuery()) {
+                        if (!rows.next()) {
+                            return;
+                        }
+                    }
+                    TimeUnit.MILLISECONDS.sleep(20);
+                } while (System.nanoTime() - started < TimeUnit.SECONDS.toNanos(20));
+            }
+            throw new AssertionError("Oracle did not roll back the dequeue for session " + session);
+        }
+    }
+
     int killSessions() throws SQLException {
         List<String> sessions = new ArrayList<>();
         try (Connection connection = administrator.getConnection();
@@ -120,17 +155,8 @@ final class AqDatabase implements AutoCloseable {
                     sessions.add(result.getInt(1) + "," + result.getInt(2));
                 }
             }
-            try (var statement = connection.createStatement()) {
-                for (String session : sessions) {
-                    try {
-                        statement.execute("ALTER SYSTEM KILL SESSION '" + session + "' IMMEDIATE");
-                    } catch (SQLException e) {
-                        // A disconnected session may disappear between the lookup and the kill request.
-                        if (e.getErrorCode() != 30 && e.getErrorCode() != 31) {
-                            throw e;
-                        }
-                    }
-                }
+            for (String session : sessions) {
+                killSession(connection, session);
             }
         }
         return sessions.size();
@@ -170,6 +196,17 @@ final class AqDatabase implements AutoCloseable {
             }
             if (transformationFailure != null) {
                 throw transformationFailure;
+            }
+        }
+    }
+
+    private static void killSession(Connection connection, String session) throws SQLException {
+        try (var statement = connection.createStatement()) {
+            statement.execute("ALTER SYSTEM KILL SESSION '" + session + "' IMMEDIATE");
+        } catch (SQLException e) {
+            // The session has already disappeared or Oracle has marked it for termination.
+            if (e.getErrorCode() != 30 && e.getErrorCode() != 31) {
+                throw e;
             }
         }
     }

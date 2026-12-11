@@ -609,20 +609,21 @@ class AqConnectorIT {
                     messages.add((AqMessage<?>) message);
                     if (first.compareAndSet(true, false)) {
                         try {
-                            assertThat(releaseHandler.await(20, TimeUnit.SECONDS), is(true));
+                            releaseHandler.await();
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             throw new IllegalStateException("Interrupted test handler", e);
                         }
                     }
                 }).build()) {
-            graph.start();
-            sendText(connector, AqMessage.create("redeliver after disconnect"));
-            AqMessage<?> original = messages.poll(20, TimeUnit.SECONDS);
-            assertThat(original, notNullValue());
-            assertThat(original.messageId().isPresent(), is(true));
+            AqMessage<?> original;
             try {
-                assertThat(database.killSessions(), greaterThan(0));
+                graph.start();
+                sendText(connector, AqMessage.create("redeliver after disconnect"));
+                original = messages.poll(20, TimeUnit.SECONDS);
+                assertThat(original, notNullValue());
+                assertThat(original.messageId().isPresent(), is(true));
+                database.killDequeueAndAwaitRollback();
             } finally {
                 releaseHandler.countDown();
             }

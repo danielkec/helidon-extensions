@@ -626,8 +626,8 @@ controls use message metadata and the message builder methods described above, r
 
 The integration test module uses a running Oracle database and creates a uniquely named disposable schema.
 Its administrator login must be able to create/drop users, grant AQ privileges, and grant tablespace allocation.
-The lifecycle and reconnect tests also require access to `V$SESSION` and permission to terminate test-schema sessions
-with `ALTER SYSTEM`.
+The lifecycle and reconnect tests also require read access to `V$SESSION` and `V$TRANSACTION`,
+and permission to terminate test-schema sessions with `ALTER SYSTEM`.
 The fixture provisions queues from [`schema.sql`](../../tests/aq/src/test/resources/schema.sql) and removes
 the schema afterward. It does not manage or stop the supplied database.
 
