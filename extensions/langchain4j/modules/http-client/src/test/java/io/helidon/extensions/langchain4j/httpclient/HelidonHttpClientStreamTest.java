@@ -16,6 +16,7 @@
 
 package io.helidon.extensions.langchain4j.httpclient;
 
+import java.io.ByteArrayInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -37,8 +38,10 @@ import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.UnaryOperator;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
@@ -96,25 +99,23 @@ class HelidonHttpClientStreamTest {
 
     @Test
     void response_headers_precede_custom_parser_event_with_split_utf8() throws Exception {
-        CountDownLatch firstChunkSent = new CountDownLatch(1);
+        byte[] body = "data: Příliš 🦙\n\n".getBytes(StandardCharsets.UTF_8);
+        int split = "data: Příliš ".getBytes(StandardCharsets.UTF_8).length + 2;
         CountDownLatch releaseSecondChunk = new CountDownLatch(1);
         startServer(exchange -> {
             exchange.getRequestBody().readAllBytes();
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.getResponseHeaders().set("X-Proof", "header-first");
             exchange.sendResponseHeaders(200, 0);
-            byte[] body = "data: Příliš 🦙\n\n".getBytes(StandardCharsets.UTF_8);
-            int split = "data: Příliš ".getBytes(StandardCharsets.UTF_8).length + 2;
             try (var output = exchange.getResponseBody()) {
                 output.write(body, 0, split);
                 output.flush();
-                firstChunkSent.countDown();
                 await(releaseSecondChunk);
                 output.write(body, split, body.length - split);
             }
         });
         startClient();
-        TrackingParser parser = new TrackingParser();
+        TrackingParser parser = new TrackingParser(split);
         RecordingSubscriber subscriber = new RecordingSubscriber();
         try {
             client.stream(request("/stream"), parser).subscribe(subscriber);
@@ -124,17 +125,15 @@ class HelidonHttpClientStreamTest {
             HttpResponseReceived received = (HttpResponseReceived) first;
             assertThat(received.response().statusCode(), is(200));
             assertThat(hasHeader(received.response().headers(), "X-Proof", "header-first"), is(true));
-            assertThat(firstChunkSent.await(5, TimeUnit.SECONDS), is(true));
             subscriber.request(1);
-            assertThat(parser.firstFeed.await(5, TimeUnit.SECONDS), is(true));
-            assertThat(subscriber.events.poll(150, TimeUnit.MILLISECONDS), is((Object) null));
+            assertThat("parser received the first two emoji bytes",
+                       parser.splitReached.await(5, TimeUnit.SECONDS), is(true));
             releaseSecondChunk.countDown();
 
             Object second = subscriber.next();
             assertThat(second instanceof ServerSentEvent, is(true));
             assertThat(((ServerSentEvent) second).data(), is("custom:Příliš 🦙"));
             assertThat(subscriber.next(), is(RecordingSubscriber.COMPLETE));
-            assertThat(parser.feeds.get() > 0, is(true));
             assertThat(parser.flushes.get(), is(1));
         } finally {
             releaseSecondChunk.countDown();
@@ -143,12 +142,10 @@ class HelidonHttpClientStreamTest {
 
     @Test
     void downstream_demand_pauses_a_burst_without_losing_events() throws Exception {
-        CountDownLatch responseSent = new CountDownLatch(1);
         startServer(exchange -> {
             exchange.getRequestBody().readAllBytes();
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
-            responseSent.countDown();
             StringBuilder body = new StringBuilder(BURST_EVENTS * 14);
             for (int i = 0; i < BURST_EVENTS; i++) {
                 body.append("data: ").append(i).append("\n\n");
@@ -157,19 +154,27 @@ class HelidonHttpClientStreamTest {
                 output.write(body.toString().getBytes(StandardCharsets.UTF_8));
             }
         });
-        startClient();
-        RecordingSubscriber subscriber = new RecordingSubscriber();
+        startClient(response -> {
+            try (var body = response.inputStream().orElseThrow()) {
+                return WebClientServiceResponse.builder(response)
+                        .inputStream(new ByteArrayInputStream(body.readAllBytes()))
+                        .build();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        RecordingSubscriber subscriber = new RecordingSubscriber(2, false);
 
         client.stream(request("/burst"), new DefaultServerSentEventParser()).subscribe(subscriber);
-        subscriber.request(1);
+        awaitPausedBurst(subscriber, 2);
         assertThat(subscriber.next() instanceof HttpResponseReceived, is(true));
-        assertThat(responseSent.await(5, TimeUnit.SECONDS), is(true));
-        subscriber.request(1);
         assertThat(((ServerSentEvent) subscriber.next()).data(), is("0"));
-        assertThat(subscriber.events.poll(150, TimeUnit.MILLISECONDS), is((Object) null));
-        subscriber.request(Long.MAX_VALUE);
+        subscriber.request(1);
+        awaitPausedBurst(subscriber, 1);
+        assertThat(((ServerSentEvent) subscriber.next()).data(), is("1"));
+        subscriber.request(BURST_EVENTS - 2);
 
-        for (int i = 1; i < BURST_EVENTS; i++) {
+        for (int i = 2; i < BURST_EVENTS; i++) {
             assertThat(((ServerSentEvent) subscriber.next()).data(), is(Integer.toString(i)));
         }
         assertThat(subscriber.next(), is(RecordingSubscriber.COMPLETE));
@@ -748,30 +753,45 @@ class HelidonHttpClientStreamTest {
     }
 
     private void startClient() {
-        startClient(false);
+        startClient(UnaryOperator.identity());
     }
 
     private void startClientWithObservedBody() {
-        startClient(true);
+        startClient(response -> response.inputStream()
+                .map(body -> WebClientServiceResponse.builder(response)
+                        .inputStream(new ObservedInputStream(body, bodyBytesRead))
+                        .build())
+                .orElse(response));
     }
 
-    private void startClient(boolean observeBody) {
+    private void startClient(UnaryOperator<WebClientServiceResponse> decorate) {
         webClient = WebClient.create(builder -> builder
                 .baseUri(baseUrl())
                 .servicesDiscoverServices(false)
                 .addService((chain, request) -> {
                     workerThread.compareAndSet(null, Thread.currentThread());
-                    WebClientServiceResponse response = chain.proceed(request);
-                    if (!observeBody) {
-                        return response;
-                    }
-                    return response.inputStream()
-                            .map(body -> WebClientServiceResponse.builder(response)
-                                    .inputStream(new ObservedInputStream(body, bodyBytesRead))
-                                    .build())
-                            .orElse(response);
+                    return decorate.apply(chain.proceed(request));
                 }));
         client = HelidonHttpClient.builder().webClient(webClient).build();
+    }
+
+    private void awaitPausedBurst(RecordingSubscriber subscriber, int requested) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            // The body is buffered. Give delivery a chance to consume the available credits before replenishing.
+            if (subscriber.events.size() >= requested) {
+                Thread deliveryThread = subscriber.deliveryThread;
+                Thread.State state = deliveryThread.getState();
+                if (deliveryThread == Thread.currentThread()
+                        || state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING
+                        || state == Thread.State.TERMINATED) {
+                    assertThat("signals delivered for requested credits", subscriber.events.size(), is(requested));
+                    return;
+                }
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
+        }
+        throw new AssertionError("stream did not pause after " + requested + " signals");
     }
 
     private void awaitBlockedBodyRead(CountDownLatch releaseBody) throws InterruptedException {
@@ -880,9 +900,13 @@ class HelidonHttpClientStreamTest {
 
     private static final class TrackingParser implements ServerSentEventParser {
         private final DefaultServerSentEventParser delegate = new DefaultServerSentEventParser();
-        private final AtomicInteger feeds = new AtomicInteger();
         private final AtomicInteger flushes = new AtomicInteger();
-        private final CountDownLatch firstFeed = new CountDownLatch(1);
+        private final CountDownLatch splitReached = new CountDownLatch(1);
+        private final int split;
+
+        private TrackingParser(int split) {
+            this.split = split;
+        }
 
         @Override
         public void parse(InputStream body, ServerSentEventListener listener) {
@@ -893,11 +917,16 @@ class HelidonHttpClientStreamTest {
         public Incremental incremental() {
             Incremental parser = delegate.incremental();
             return new Incremental() {
+                private int bytesFed;
+
                 @Override
                 public List<ServerSentEvent> feed(ByteBuffer bytes) {
-                    feeds.incrementAndGet();
-                    firstFeed.countDown();
-                    return parser.feed(bytes).stream()
+                    bytesFed += bytes.remaining();
+                    var events = parser.feed(bytes);
+                    if (bytesFed == split) {
+                        splitReached.countDown();
+                    }
+                    return events.stream()
                             .map(event -> new ServerSentEvent(event.event(), "custom:" + event.data()))
                             .toList();
                 }
@@ -917,10 +946,12 @@ class HelidonHttpClientStreamTest {
         private static final Object COMPLETE = new Object();
 
         private final BlockingQueue<Object> events = new LinkedBlockingQueue<>();
+        private final AtomicLong credits = new AtomicLong();
         private final AtomicReference<Throwable> failure = new AtomicReference<>();
         private final boolean invalidOnSubscribe;
         private final long initialDemand;
         private final boolean cancelOnErrorHead;
+        private volatile Thread deliveryThread;
         private Flow.Subscription subscription;
 
         private RecordingSubscriber() {
@@ -945,12 +976,19 @@ class HelidonHttpClientStreamTest {
             if (invalidOnSubscribe) {
                 subscription.request(0);
             } else if (initialDemand > 0) {
-                subscription.request(initialDemand);
+                request(initialDemand);
             }
         }
 
         @Override
         public void onNext(HttpStreamingEvent item) {
+            deliveryThread = Thread.currentThread();
+            if (credits.getAndDecrement() <= 0) {
+                var error = new AssertionError("onNext delivered without subscriber demand");
+                failure.compareAndSet(null, error);
+                events.add(error);
+                return;
+            }
             events.add(item);
             if (cancelOnErrorHead && item instanceof HttpErrorResponseReceived) {
                 subscription.cancel();
@@ -970,6 +1008,7 @@ class HelidonHttpClientStreamTest {
 
         private void request(long count) {
             assertThat(subscription, notNullValue());
+            credits.addAndGet(count);
             subscription.request(count);
         }
 
