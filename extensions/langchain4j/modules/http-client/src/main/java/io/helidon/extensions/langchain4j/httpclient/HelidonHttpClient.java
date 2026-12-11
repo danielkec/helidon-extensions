@@ -240,7 +240,7 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
                     call.invokeUser(listener::onClose);
                 }
             } catch (Throwable error) {
-                if (!call.cancelled() && !call.callbackFailed() && signaledError.compareAndSet(false, true)) {
+                if (!call.cancelled() && signaledError.compareAndSet(false, true)) {
                     call.invokeUser(() -> listener.onError(error));
                 }
             } finally {
@@ -258,17 +258,7 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
             Objects.requireNonNull(subscriber);
             StreamCall call = new StreamCall(request, parser, subscriber);
             activeCalls.add(call);
-            try {
-                subscriber.onSubscribe(call);
-            } catch (RuntimeException error) {
-                call.cancel();
-                return;
-            }
-            if (closed.get()) {
-                call.fail(new IllegalStateException("HTTP client is closed"));
-            } else {
-                call.start(context, call::read);
-            }
+            call.subscribe(context);
         };
     }
 
@@ -350,8 +340,10 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
         }
 
         void start(Context context, Runnable action) {
-            if (closed.get() || cancelled.get()) {
+            if (closed.get()) {
                 cancel();
+            }
+            if (cancelled.get()) {
                 return;
             }
             Thread started = Thread.ofVirtual().unstarted(() -> Contexts.runInContext(context, action));
@@ -364,8 +356,10 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
 
         boolean attach(HttpClientResponse response) {
             this.response.set(response);
-            if (cancelled.get() || closed.get()) {
+            if (closed.get()) {
                 cancel();
+            }
+            if (cancelled.get()) {
                 closeResponse();
                 return false;
             }
@@ -448,17 +442,11 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
     }
 
     private final class ListenerCall extends ActiveCall {
-        private final AtomicBoolean callbackFailed = new AtomicBoolean();
-
-        boolean callbackFailed() {
-            return callbackFailed.get();
-        }
-
         void invokeUser(Runnable action) {
             try {
                 action.run();
-            } catch (RuntimeException e) {
-                callbackFailed.set(true);
+            } catch (RuntimeException | Error e) {
+                cancel();
                 throw e;
             }
         }
@@ -474,6 +462,7 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
         private final AtomicBoolean terminated = new AtomicBoolean();
         private final AtomicBoolean cancelledBySubscriber = new AtomicBoolean();
         private final AtomicReference<Throwable> pendingFailure = new AtomicReference<>();
+        private volatile boolean onSubscribeReturned;
         private long demand;
 
         private StreamCall(HttpRequest request,
@@ -521,6 +510,25 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
             super.cancelExchange();
         }
 
+        private void subscribe(Context context) {
+            try {
+                subscriber.onSubscribe(this);
+            } catch (RuntimeException error) {
+                cancel();
+                return;
+            }
+            onSubscribeReturned = true;
+            signalPendingFailure();
+            if (terminated.get()) {
+                return;
+            }
+            if (closed.get()) {
+                fail(new IllegalStateException("HTTP client is closed"));
+            } else {
+                start(context, this::read);
+            }
+        }
+
         private boolean awaitDemand() throws InterruptedException {
             demandLock.lockInterruptibly();
             try {
@@ -564,10 +572,7 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
                 return !cancelled();
             } finally {
                 signalLock.unlock();
-                Throwable failure = pendingFailure.getAndSet(null);
-                if (failure != null && !cancelledBySubscriber.get()) {
-                    signalError(failure);
-                }
+                signalPendingFailure();
             }
         }
 
@@ -635,15 +640,18 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
         private void fail(Throwable error) {
             if (terminated.compareAndSet(false, true)) {
                 super.cancel();
-                if (signalLock.isHeldByCurrentThread()) {
-                    pendingFailure.set(error);
-                } else {
-                    signalError(error);
+                pendingFailure.set(error);
+                if (onSubscribeReturned && !signalLock.isHeldByCurrentThread()) {
+                    signalPendingFailure();
                 }
             }
         }
 
-        private void signalError(Throwable error) {
+        private void signalPendingFailure() {
+            Throwable error = pendingFailure.getAndSet(null);
+            if (error == null) {
+                return;
+            }
             signalLock.lock();
             try {
                 if (!cancelledBySubscriber.get()) {

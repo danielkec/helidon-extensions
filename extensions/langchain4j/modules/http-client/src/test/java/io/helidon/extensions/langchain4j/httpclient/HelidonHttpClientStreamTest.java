@@ -305,6 +305,53 @@ class HelidonHttpClientStreamTest {
     }
 
     @Test
+    void invalidDemandFromAnotherThreadWaitsToSignalUntilOnSubscribeReturns() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        startServer(exchange -> {
+            requests.incrementAndGet();
+            respond(exchange, 200, "unexpected");
+        });
+        startClient();
+        List<Object> callbacks = new CopyOnWriteArrayList<>();
+        CountDownLatch errorReceived = new CountDownLatch(1);
+        client.stream(request("/invalid-demand"), new DefaultServerSentEventParser()).subscribe(new Flow.Subscriber<>() {
+            @Override
+            public void onSubscribe(Flow.Subscription subscription) {
+                callbacks.add("subscribe");
+                Thread requester = Thread.startVirtualThread(() -> subscription.request(0));
+                try {
+                    assertThat("invalid request returned during onSubscribe",
+                               requester.join(Duration.ofSeconds(5)), is(true));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+                callbacks.add("subscribed");
+            }
+
+            @Override
+            public void onNext(HttpStreamingEvent event) {
+                callbacks.add(event);
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                callbacks.add(error.getClass());
+                errorReceived.countDown();
+            }
+
+            @Override
+            public void onComplete() {
+                callbacks.add("complete");
+            }
+        });
+
+        assertThat(errorReceived.await(5, TimeUnit.SECONDS), is(true));
+        assertThat(callbacks, is(List.of("subscribe", "subscribed", IllegalArgumentException.class)));
+        assertThat(requests.get(), is(0));
+    }
+
+    @Test
     void closing_before_subscription_does_not_start_a_cold_http_request() throws Exception {
         AtomicInteger requests = new AtomicInteger();
         startServer(exchange -> {
@@ -458,44 +505,18 @@ class HelidonHttpClientStreamTest {
 
     @Test
     void failing_legacy_listener_receives_no_later_callback() throws Exception {
-        startServer(exchange -> {
-            exchange.getRequestBody().readAllBytes();
-            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
-            respond(exchange, 200, "payload");
-        });
-        startClient();
-        List<String> callbacks = new CopyOnWriteArrayList<>();
-        CountDownLatch failed = new CountDownLatch(1);
+        verifyListenerFailure(legacyParser());
+    }
 
-        client.execute(request("/listener-failure"), legacyParser(), new ServerSentEventListener() {
-            @Override
-            public void onOpen(SuccessfulHttpResponse response) {
-                callbacks.add("open");
-            }
-
-            @Override
-            public void onEvent(ServerSentEvent event) {
-                callbacks.add("event");
-                failed.countDown();
-                throw new IllegalStateException("listener failed");
-            }
-
-            @Override
-            public void onError(Throwable error) {
-                callbacks.add("error");
-            }
-
-            @Override
-            public void onClose() {
-                callbacks.add("close");
+    @Test
+    void legacyListenerFailureReportedByParserEndsDelivery() throws Exception {
+        verifyListenerFailure((body, listener) -> {
+            try {
+                legacyParser().parse(body, listener);
+            } catch (IllegalStateException e) {
+                listener.onError(e);
             }
         });
-
-        assertThat(failed.await(5, TimeUnit.SECONDS), is(true));
-        Thread worker = workerThread.get();
-        assertThat(worker, notNullValue());
-        assertThat(worker.join(Duration.ofSeconds(5)), is(true));
-        assertThat(callbacks, is(List.of("open", "event")));
     }
 
     @Test
@@ -637,6 +658,47 @@ class HelidonHttpClientStreamTest {
                         new ServerSentEventContext(new DefaultServerSentEventParsingHandle(body)));
             }
         };
+    }
+
+    private void verifyListenerFailure(ServerSentEventParser parser) throws Exception {
+        startServer(exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            respond(exchange, 200, "payload");
+        });
+        startClient();
+        List<String> callbacks = new CopyOnWriteArrayList<>();
+        CountDownLatch failed = new CountDownLatch(1);
+
+        client.execute(request("/listener-failure"), parser, new ServerSentEventListener() {
+            @Override
+            public void onOpen(SuccessfulHttpResponse response) {
+                callbacks.add("open");
+            }
+
+            @Override
+            public void onEvent(ServerSentEvent event) {
+                callbacks.add("event");
+                failed.countDown();
+                throw new IllegalStateException("listener failed");
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                callbacks.add("error");
+            }
+
+            @Override
+            public void onClose() {
+                callbacks.add("close");
+            }
+        });
+
+        assertThat(failed.await(5, TimeUnit.SECONDS), is(true));
+        Thread worker = workerThread.get();
+        assertThat(worker, notNullValue());
+        assertThat(worker.join(Duration.ofSeconds(5)), is(true));
+        assertThat(callbacks, is(List.of("open", "event")));
     }
 
     private void startServer(HttpHandler handler) throws IOException {
