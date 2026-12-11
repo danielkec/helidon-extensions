@@ -307,6 +307,13 @@ langchain4j:
 Automatic health checks default to enabled at a 30-second interval. Set
 `auto-health-check: false` if maintenance requests cannot authenticate without
 the caller's context; this disables the periodic check and its reconnect attempt.
+
+With LangChain4j MCP 1.23.0-beta33, an HTTP 404 for an expired legacy session
+triggers a new handshake under the context used to initialize the client. If the
+original bearer token has expired, recovery can fail even when the current request
+carries a renewed token. Disabling automatic health checks does not change this
+request-triggered recovery.
+
 Protocol detection defaults to the effective `initialization-timeout`, including
 an explicitly configured timeout. Set `protocol-detection-timeout` only when the
 discovery request needs a different timeout.

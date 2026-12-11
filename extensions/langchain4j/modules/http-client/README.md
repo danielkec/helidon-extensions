@@ -150,6 +150,9 @@ client under an application or session context with the appropriate lifetime. MC
 that capture for initialization and connection traffic; individual requests and retries
 retain their caller's capture. Servers that bind a session to one principal may require
 separate MCP clients for different principals.
+In LangChain4j MCP 1.23.0-beta33, the handshake after a legacy session expires
+also uses the original initialization context. Renewing a caller's bearer token
+does not refresh that handshake's credentials.
 The integration propagates native Helidon Context, including native span context;
 arbitrary standalone OpenTelemetry scopes outside Helidon Context are not captured.
 
