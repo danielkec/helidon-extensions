@@ -18,7 +18,14 @@ Import the AQ extension BOM, then add:
 The application also needs the specification APIs used by Oracle AQ:
 `jakarta.jms:jakarta.jms-api:2.0.3` (the `javax.jms` namespace) and
 `javax.transaction:javax.transaction-api:1.3`.
-These are specification API dependencies, not Helidon JMS connectors.
+
+If the same application uses the [Jakarta JMS connector](../../../jms/modules/jms/README.md),
+use the classpath and declare both `javax.jms:javax.jms-api:2.0.1` for AQ and
+`jakarta.jms:jakarta.jms-api:3.1.0` for Jakarta JMS. Maven selects only one version of
+`jakarta.jms:jakarta.jms-api`, so declaring both 2.0.3 and 3.1.0 would leave one namespace missing.
+On the module path, AQ requires the `jakarta.jms.api` module from 2.0.3. The separate
+`javax.jms-api:2.0.1` JAR supplies `javax.jms.api`, so this two-connector arrangement
+is supported only on the classpath.
 
 ## Shared data source
 
