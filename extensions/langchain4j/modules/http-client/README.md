@@ -110,10 +110,37 @@ StreamableHttpMcpTransport transport = StreamableHttpMcpTransport.builder()
         .build();
 ```
 
+The example uses these Maven dependencies. The Extensions LangChain4j BOM manages
+the adapter version, the Helidon BOM manages the context service, and the
+LangChain4j BOM manages the MCP transport.
+
+```xml
+<dependency>
+    <groupId>io.helidon.extensions.langchain4j</groupId>
+    <artifactId>helidon-extensions-langchain4j-http-client</artifactId>
+</dependency>
+<dependency>
+    <groupId>io.helidon.webclient</groupId>
+    <artifactId>helidon-webclient-context</artifactId>
+</dependency>
+<dependency>
+    <groupId>dev.langchain4j</groupId>
+    <artifactId>langchain4j-mcp</artifactId>
+</dependency>
+```
+
+In a modular application, declare these modules in `module-info.java`:
+
+```java
+requires io.helidon.extensions.langchain4j.httpclient;
+requires io.helidon.webclient.context;
+requires io.helidon.common.context.http;
+requires langchain4j.mcp;
+```
+
 The types above come from `io.helidon.webclient.api`, `io.helidon.webclient.context`,
 `io.helidon.http`, `io.helidon.extensions.langchain4j.httpclient` and
-`dev.langchain4j.mcp.client.transport.http`. Add `helidon-webclient-context` to use
-the native header service. Register the desired value under the `identity` classifier
+`dev.langchain4j.mcp.client.transport.http`. Register the desired value under the `identity` classifier
 in the caller's Helidon Context; no MCP `customHeaders` supplier is needed.
 
 The fresh empty context for an unbound caller is deliberate: it prevents that caller
