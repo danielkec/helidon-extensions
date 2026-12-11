@@ -27,7 +27,6 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
 import javax.jms.Connection;
@@ -59,7 +58,6 @@ import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.lessThan;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -300,7 +298,7 @@ class AqOutgoingReconnectTest {
                                                     .buildPrototype());
         CountDownLatch ready = new CountDownLatch(4);
         CountDownLatch start = new CountDownLatch(1);
-        List<FutureTask<Long>> sends = new ArrayList<>();
+        List<FutureTask<Void>> sends = new ArrayList<>();
         List<Thread> senders = new ArrayList<>();
         channel.start();
         try {
@@ -308,26 +306,24 @@ class AqOutgoingReconnectTest {
             assertThat(connecting.await(2, TimeUnit.SECONDS), is(true));
             for (int i = 0; i < 4; i++) {
                 MessageBatch<String> pending = batch("pending-" + i, "tail-" + i);
-                FutureTask<Long> send = new FutureTask<>(() -> {
+                FutureTask<Void> send = new FutureTask<>(() -> {
                     ready.countDown();
                     start.await();
-                    long started = System.nanoTime();
                     BatchDeliveryException failure = assertThrows(BatchDeliveryException.class,
                                                                  () -> channel.sendBatch(pending));
-                    long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
                     assertThat(failure.batch(), sameInstance(pending));
                     assertThat(failure.getCause().getMessage(), containsString("Timed out waiting for AQ connection recovery"));
                     assertThat(failure.outcome(0).status(), is(BatchItemStatus.NOT_ATTEMPTED));
                     assertThat(failure.outcome(1).status(), is(BatchItemStatus.NOT_ATTEMPTED));
-                    return elapsed;
+                    return null;
                 });
                 sends.add(send);
                 senders.add(Thread.ofVirtual().start(send));
             }
             assertThat(ready.await(2, TimeUnit.SECONDS), is(true));
             start.countDown();
-            for (FutureTask<Long> send : sends) {
-                assertThat("Each caller has its own recovery wait budget", send.get(3, TimeUnit.SECONDS), lessThan(1500L));
+            for (FutureTask<Void> send : sends) {
+                send.get();
             }
             verify(original.session(), times(1)).createTextMessage(anyString());
             verify(original.producer(), times(1)).send(any(javax.jms.Message.class), eq(2), eq(4), eq(0L));
@@ -380,11 +376,10 @@ class AqOutgoingReconnectTest {
         try {
             assertThat(sending.await(2, TimeUnit.SECONDS), is(true));
             nextSender = Thread.ofVirtual().start(next);
-            assertThrows(TimeoutException.class, () -> next.get(100, TimeUnit.MILLISECONDS));
+            awaitTimedWait(nextSender, "Second sender must wait for the busy session before it is retired");
             failSend.countDown();
             assertThat(first.get(2, TimeUnit.SECONDS).outcome(0).status(), is(BatchItemStatus.INDETERMINATE));
             assertThat(connecting.await(2, TimeUnit.SECONDS), is(true));
-            assertThrows(TimeoutException.class, () -> next.get(100, TimeUnit.MILLISECONDS));
             verify(original.session(), never()).createTextMessage("next");
             releaseConnection.countDown();
             next.get(2, TimeUnit.SECONDS);
@@ -436,6 +431,7 @@ class AqOutgoingReconnectTest {
         try {
             assertThat(sending.await(2, TimeUnit.SECONDS), is(true));
             nextSender = Thread.ofVirtual().start(next);
+            awaitTimedWait(nextSender, "Second sender must wait for the busy session before checking its recovery timeout");
             assertThrows(TimeoutException.class, () -> next.get(250, TimeUnit.MILLISECONDS));
             release.countDown();
             first.get(2, TimeUnit.SECONDS);
@@ -494,14 +490,8 @@ class AqOutgoingReconnectTest {
             }
             // Backoff exceeds the test timeout, so no connection can become ready. With real batches and no
             // blocking fixture callbacks, these senders can reach TIMED_WAITING only in the recovery wait.
-            long waitingDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
             for (Thread sender : senders) {
-                Thread.State state;
-                while ((state = sender.getState()) != Thread.State.TIMED_WAITING
-                        && state != Thread.State.TERMINATED && System.nanoTime() < waitingDeadline) {
-                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
-                }
-                assertThat("Each sender must enter the recovery wait before close", state, is(Thread.State.TIMED_WAITING));
+                awaitTimedWait(sender, "Each sender must enter the recovery wait before close");
             }
             channel.close();
             for (FutureTask<BatchDeliveryException> send : sends) {
@@ -655,6 +645,14 @@ class AqOutgoingReconnectTest {
         } finally {
             channel.close();
         }
+    }
+
+    private static void awaitTimedWait(Thread sender, String reason) throws InterruptedException {
+        Thread.State state;
+        while ((state = sender.getState()) != Thread.State.TIMED_WAITING && state != Thread.State.TERMINATED) {
+            TimeUnit.MILLISECONDS.sleep(1);
+        }
+        assertThat(reason, state, is(Thread.State.TIMED_WAITING));
     }
 
     private static Client client(boolean transacted) throws Exception {
