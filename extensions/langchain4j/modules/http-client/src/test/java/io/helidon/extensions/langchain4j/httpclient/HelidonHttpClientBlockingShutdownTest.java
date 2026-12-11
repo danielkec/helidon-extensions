@@ -19,7 +19,7 @@ package io.helidon.extensions.langchain4j.httpclient;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -43,11 +43,9 @@ class HelidonHttpClientBlockingShutdownTest {
         CountDownLatch responseFinished = new CountDownLatch(1);
         CountDownLatch releaseResponse = new CountDownLatch(1);
         CountDownLatch responseReleased = new CountDownLatch(1);
-        CountDownLatch interruptEntered = new CountDownLatch(1);
-        CountDownLatch releaseInterrupt = new CountDownLatch(1);
-        CountDownLatch returned = new CountDownLatch(1);
-        CountDownLatch finishUserWork = new CountDownLatch(1);
-        AtomicBoolean interruptedDuringUserWork = new AtomicBoolean();
+        CompletableFuture<Void> releaseInterrupt = new CompletableFuture<>();
+        AtomicBoolean returned = new AtomicBoolean();
+        AtomicBoolean lateInterrupt = new AtomicBoolean();
         AtomicReference<Throwable> failure = new AtomicReference<>();
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -83,22 +81,14 @@ class HelidonHttpClientBlockingShutdownTest {
             } catch (Throwable e) {
                 failure.set(e);
             } finally {
-                Thread.interrupted();
-                returned.countDown();
-                try {
-                    finishUserWork.await();
-                } catch (InterruptedException e) {
-                    interruptedDuringUserWork.set(true);
-                }
+                returned.set(true);
             }
         }) {
             @Override
             public void interrupt() {
-                interruptEntered.countDown();
-                try {
-                    releaseInterrupt.await();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                releaseInterrupt.join();
+                if (returned.get()) {
+                    lateInterrupt.set(true);
                 }
                 super.interrupt();
             }
@@ -108,24 +98,21 @@ class HelidonHttpClientBlockingShutdownTest {
             caller.start();
             assertThat("response consumed", responseFinished.await(5, TimeUnit.SECONDS), is(true));
             shutdown.start();
-            assertThat("shutdown selected caller", interruptEntered.await(5, TimeUnit.SECONDS), is(true));
+            // Shutdown can finish without interrupting, or wait for the caller or for interrupt delivery.
+            awaitParkOrExit(shutdown);
             releaseResponse.countDown();
             assertThat("response callback released", responseReleased.await(5, TimeUnit.SECONDS), is(true));
-            boolean waiting = awaitsExecuteCompletion(caller, returned);
-            assertThat("caller waits inside execute while cancellation is pending; returned=" + (returned.getCount() == 0),
-                       waiting, is(true));
-            assertThat("execute has not returned", returned.getCount(), is(1L));
-            releaseInterrupt.countDown();
-            assertThat("execute returns", returned.await(5, TimeUnit.SECONDS), is(true));
+            // After leaving the response callback the caller has no more harness waits.
+            // If execute lets it escape a pending interrupt, let it exit before delivering that interrupt.
+            awaitParkOrExit(caller);
+            releaseInterrupt.complete(null);
             assertThat("shutdown exits", shutdown.join(Duration.ofSeconds(5)), is(true));
-            finishUserWork.countDown();
             assertThat("caller exits", caller.join(Duration.ofSeconds(5)), is(true));
             assertThat(failure.get(), nullValue());
-            assertThat("unrelated work was not interrupted", interruptedDuringUserWork.get(), is(false));
+            assertThat("interrupt delivered after execute returned", lateInterrupt.get(), is(false));
         } finally {
             releaseResponse.countDown();
-            releaseInterrupt.countDown();
-            finishUserWork.countDown();
+            releaseInterrupt.complete(null);
             caller.join(5000);
             shutdown.join(5000);
             client.close();
@@ -134,17 +121,11 @@ class HelidonHttpClientBlockingShutdownTest {
         }
     }
 
-    private static boolean awaitsExecuteCompletion(Thread caller, CountDownLatch returned) {
+    private static void awaitParkOrExit(Thread thread) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline && returned.getCount() != 0) {
-            if (caller.getState() == Thread.State.WAITING
-                    && Arrays.stream(caller.getStackTrace()).anyMatch(frame ->
-                    frame.getClassName().equals(HelidonHttpClient.class.getName())
-                            && frame.getMethodName().equals("execute"))) {
-                return true;
-            }
+        while (thread.isAlive() && LockSupport.getBlocker(thread) == null) {
+            assertThat("thread must park or exit", System.nanoTime() - deadline < 0, is(true));
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
         }
-        return false;
     }
 }
