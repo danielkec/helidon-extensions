@@ -307,11 +307,14 @@ class AqMessageMapperTest {
         TextMessage incoming = mock(TextMessage.class);
         when(incoming.getText()).thenReturn("body");
         when(incoming.getPropertyNames()).thenThrow(new JMSException("property decoding failed"));
+        when(incoming.getJMSMessageID()).thenThrow(new JMSException("ID unavailable"));
+        when(incoming.getJMSCorrelationID()).thenReturn("failed-order");
         assertThrows(MessagingException.class,
                      () -> AqMessageMapper.fromNative(incoming, config(AqPayloadType.JMS, false)));
         AqMessage<?> rejected = AqMessageMapper.metadataOnly(incoming);
         assertThat(rejected.bodyAvailable(), is(false));
         assertThat(rejected.messageId().isEmpty(), is(true));
+        assertThat(rejected.correlationId().orElseThrow(), is("failed-order"));
         assertThat(rejected.headers().entries().isEmpty(), is(true));
         assertThat(rejected.localMetadata().values().isEmpty(), is(true));
         assertThat(rejected.properties().isEmpty(), is(true));
@@ -377,7 +380,9 @@ class AqMessageMapperTest {
         AQjmsSession session = mock(AQjmsSession.class);
         AQjmsAdtMessage outgoing = mock(AQjmsAdtMessage.class);
         when(session.createORAMessage(any(OracleData.class))).thenReturn(outgoing);
-        AqMessageMapper.toNative(session, Message.create(entity), config(AqPayloadType.ADT, false));
+        DeadLetterMessage<AqAdt> deadLetter = DeadLetterMessage.create(Message.create(entity), "orders", 1,
+                                                                          new IllegalStateException("failed"));
+        AqMessageMapper.toNative(session, deadLetter, config(AqPayloadType.ADT, false));
         ArgumentCaptor<OracleData> payload = ArgumentCaptor.forClass(OracleData.class);
         verify(session).createORAMessage(payload.capture());
         Connection connection = mock(Connection.class);

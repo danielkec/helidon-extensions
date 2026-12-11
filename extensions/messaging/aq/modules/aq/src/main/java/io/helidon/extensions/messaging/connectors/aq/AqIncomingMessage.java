@@ -63,15 +63,15 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
     private final OptionalInt attempts;
     private final Optional<AqRecipient> sender;
 
-    private AqIncomingMessage() {
+    private AqIncomingMessage(Message message) {
         entity = null;
         serializedEntity = null;
         bodyAvailable = false;
         properties = Map.of();
         headers = MessageHeaders.empty();
         localMetadata = MessageMetadata.empty();
-        messageId = Optional.empty();
-        correlationId = Optional.empty();
+        messageId = identifier(message::getJMSMessageID);
+        correlationId = identifier(message::getJMSCorrelationID);
         type = Optional.empty();
         replyTo = Optional.empty();
         replyToAgent = Optional.empty();
@@ -126,8 +126,8 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
         return new AqIncomingMessage<>(entity, serialized, properties, message, bodyAvailable);
     }
 
-    static AqIncomingMessage<?> unavailable() {
-        return new AqIncomingMessage<>();
+    static AqIncomingMessage<?> unavailable(Message message) {
+        return new AqIncomingMessage<>(message);
     }
 
     @Override
@@ -240,6 +240,14 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
         return serializedEntity != null;
     }
 
+    private static Optional<String> identifier(Identifier getter) {
+        try {
+            return Optional.ofNullable(getter.get());
+        } catch (JMSException | RuntimeException _) {
+            return Optional.empty();
+        }
+    }
+
     private static Optional<String> destinationName(Destination destination) throws JMSException {
         if (destination instanceof Queue queue) {
             return Optional.of(queue.getQueueName());
@@ -272,5 +280,10 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
         } catch (SQLException e) {
             throw new MessagingException("Cannot snapshot AQ sender", e);
         }
+    }
+
+    @FunctionalInterface
+    private interface Identifier {
+        String get() throws JMSException;
     }
 }

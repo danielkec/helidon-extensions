@@ -80,7 +80,7 @@ final class AqMessageMapper {
         try {
             return AqIncomingMessage.incoming(null, null, readProperties(message), message, false);
         } catch (JMSException | RuntimeException _) {
-            return AqIncomingMessage.unavailable();
+            return AqIncomingMessage.unavailable(message);
         }
     }
 
@@ -122,10 +122,11 @@ final class AqMessageMapper {
                                                        agent.protocol()));
                 }
             }
-            Map<String, Object> properties = portableProperties(message);
+            Message<?> propertySource = config.payloadType() == AqPayloadType.JMS ? message : original;
+            Map<String, Object> properties = portableProperties(propertySource);
             if (aq != null) {
                 aq.properties().forEach((name, value) -> {
-                    if (Objects.equals(aq.headers().last(name), message.headers().last(name))) {
+                    if (Objects.equals(aq.headers().last(name), propertySource.headers().last(name))) {
                         properties.put(name, value);
                     }
                 });
