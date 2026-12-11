@@ -8,7 +8,7 @@ An MCP root made available to the server through the legacy MCP protocol.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `uri` | `URI` | Required URI identifying the root. |
+| `uri` | `URI` | Required URI identifying the root. Must start with `file://`, ignoring scheme case. The client sends the scheme in lowercase. |
 | `name` | `String` | Optional human-readable name. The URI is advertised as the name when absent. |
 
 ---

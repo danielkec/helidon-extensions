@@ -153,8 +153,7 @@ class McpClientFactory implements Service.ServicesFactory<McpClient> {
             builder.subscribeToPromptListChanges(mcpClientConfig.subscribeToPromptListChanges());
             builder.multiRoundTripMaxRetries(mcpClientConfig.multiRoundTripMaxRetries());
             builder.roots(mcpClientConfig.roots().stream()
-                                  .map(root -> new McpRoot(root.name().orElseGet(() -> root.uri().toString()),
-                                                          root.uri().toString()))
+                                  .map(McpClientFactory::createRoot)
                                   .toList());
 
             return new ManagedClient(builder.build(), adapter, webClient);
@@ -166,6 +165,15 @@ class McpClientFactory implements Service.ServicesFactory<McpClient> {
             closeResource(webClient::closeResource);
             throw failure;
         }
+    }
+
+    private static McpRoot createRoot(McpRootConfig root) {
+        String uri = root.uri().toString();
+        String prefix = "file://";
+        if (!uri.regionMatches(true, 0, prefix, 0, prefix.length())) {
+            throw new IllegalArgumentException("MCP root URI must start with file://");
+        }
+        return new McpRoot(root.name().orElse(uri), prefix + uri.substring(prefix.length()));
     }
 
     private static void closeResource(AutoCloseable resource) {

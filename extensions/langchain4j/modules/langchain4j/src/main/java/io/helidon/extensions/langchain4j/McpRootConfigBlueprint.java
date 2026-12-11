@@ -31,7 +31,8 @@ import io.helidon.common.Api;
 @Prototype.Configured
 interface McpRootConfigBlueprint {
     /**
-     * URI identifying the root.
+     * URI identifying the root. Must start with {@code file://}, ignoring scheme case.
+     * The client sends the scheme in lowercase.
      *
      * @return root URI
      */

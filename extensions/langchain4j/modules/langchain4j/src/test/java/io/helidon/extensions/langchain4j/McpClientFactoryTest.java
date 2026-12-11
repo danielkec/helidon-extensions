@@ -16,12 +16,18 @@
 
 package io.helidon.extensions.langchain4j;
 
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 import io.helidon.common.configurable.Resource;
@@ -36,6 +42,7 @@ import io.helidon.webserver.WebServer;
 import io.helidon.webserver.http.ServerRequest;
 import io.helidon.webserver.http.ServerResponse;
 
+import dev.langchain4j.mcp.client.DefaultMcpClient;
 import dev.langchain4j.mcp.client.McpClient;
 import org.junit.jupiter.api.Test;
 
@@ -43,6 +50,7 @@ import static io.helidon.common.media.type.MediaTypes.APPLICATION_YAML;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -106,15 +114,15 @@ class McpClientFactoryTest {
     }
 
     @Test
-    void testDisabledAutomaticHealthCheck() throws Exception {
+    void testDisabledAutomaticHealthCheck() {
         try (McpServer server = new McpServer(false)) {
             McpClientFactory factory = factory(server, """
                     auto-health-check: false
-                    auto-health-check-interval: PT0.1S
+                    auto-health-check-interval: PT0S
                     """);
             try {
-                factory.services();
-                assertThat(server.healthCheck.await(500, TimeUnit.MILLISECONDS), is(false));
+                // Scheduling a periodic task with a zero period would fail during initialization.
+                assertThat(factory.services().getFirst().get().listTools(), empty());
             } finally {
                 factory.close();
             }
@@ -190,7 +198,7 @@ class McpClientFactoryTest {
             McpClientFactory factory = factory(server, """
                     protocol-version: "2025-11-25"
                     roots:
-                      - uri: file:///tmp/project
+                      - uri: FILE:///tmp/project
                         name: project
                       - uri: file:///tmp/shared
                     """);
@@ -204,6 +212,24 @@ class McpClientFactoryTest {
                 assertThat(result, containsString("\"name\":\"file:///tmp/shared\""));
             } finally {
                 factory.close();
+            }
+        }
+    }
+
+    @Test
+    void testInvalidRootUrisAreRejected() {
+        try (McpServer server = new McpServer(false)) {
+            for (String uri : List.of("file:/workspace/project", "https://example.org/project", "workspace/project")) {
+                McpClientFactory factory = factory(server, """
+                        roots:
+                          - uri: %s
+                        """.formatted(uri));
+                try {
+                    var failure = assertThrows(IllegalArgumentException.class, factory::services, uri);
+                    assertThat(failure.getMessage(), containsString("file://"));
+                } finally {
+                    factory.close();
+                }
             }
         }
     }
@@ -226,7 +252,9 @@ class McpClientFactoryTest {
             try {
                 var result = executor.submit(factory::services);
                 assertThat(server.discoveryStarted.await(5, TimeUnit.SECONDS), is(true));
-                assertThat(result.get(5, TimeUnit.SECONDS).size(), is(1));
+                var client = result.get(5, TimeUnit.SECONDS).getFirst().get();
+                assertThat(client.listTools(), empty());
+                assertThat("negotiated legacy session", server.toolsSessionId.get(), is("test-session"));
                 assertThat(server.releaseDiscovery.getCount(), is(1L));
             } finally {
                 server.releaseDiscovery.countDown();
@@ -236,29 +264,37 @@ class McpClientFactoryTest {
     }
 
     @Test
-    void testProtocolDetectionTimeoutFollowsConfiguredInitializationTimeout() throws Exception {
-        try (McpServer server = new McpServer(false);
-             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            server.blockDiscovery.set(true);
-            var config = Config.just("""
-                    langchain4j:
-                      mcp-clients:
-                        tools:
-                          uri: %s
-                          initialization-timeout: PT1S
-                          auto-health-check: false
-                    """.formatted(server.uri()), APPLICATION_YAML);
-            var factory = new McpClientFactory(config);
-            try {
+    void testDiscoveryInheritsEachClientsInitializationTimeout() throws Exception {
+        for (Duration timeout : List.of(Duration.ofMillis(750), Duration.ofMillis(1250))) {
+            try (var server = new McpServer(false);
+                 var executor = Executors.newVirtualThreadPerTaskExecutor();
+                 var diagnostic = new DiscoveryTimeoutDiagnostic(timeout)) {
+                server.blockDiscovery.set(true);
+                var factory = discoveryClient(server, timeout.toString());
+                long start = System.nanoTime();
                 var result = executor.submit(factory::services);
-                assertThat(server.discoveryStarted.await(5, TimeUnit.SECONDS), is(true));
-                assertThat(result.get(5, TimeUnit.SECONDS).size(), is(1));
-                assertThat(server.releaseDiscovery.getCount(), is(1L));
-            } finally {
-                server.releaseDiscovery.countDown();
-                factory.close();
+                try {
+                    long expired = diagnostic.reported.get(5, TimeUnit.SECONDS);
+                    assertThat("discovery respected the budget", expired - start,
+                               greaterThanOrEqualTo(timeout.toNanos()));
+                } finally {
+                    result.cancel(true);
+                    server.releaseDiscovery.countDown();
+                    factory.close();
+                }
             }
         }
+    }
+
+    private static McpClientFactory discoveryClient(McpServer server, String timeout) {
+        return new McpClientFactory(Config.just("""
+                langchain4j:
+                  mcp-clients:
+                    tools:
+                      uri: %s
+                      initialization-timeout: %s
+                      auto-health-check: false
+                """.formatted(server.uri(), timeout), APPLICATION_YAML));
     }
 
     @Test
@@ -388,6 +424,33 @@ class McpClientFactoryTest {
         return Config.just(config, APPLICATION_YAML);
     }
 
+    private static final class DiscoveryTimeoutDiagnostic extends Handler implements AutoCloseable {
+        private final CompletableFuture<Long> reported = new CompletableFuture<>();
+        private final Logger logger = Logger.getLogger(DefaultMcpClient.class.getName());
+        private final String expected;
+
+        private DiscoveryTimeoutDiagnostic(Duration timeout) {
+            expected = "protocol detection request within " + timeout + ",";
+            logger.addHandler(this);
+        }
+
+        @Override
+        public void publish(LogRecord record) {
+            if (record.getMessage().contains(expected)) {
+                reported.complete(System.nanoTime());
+            }
+        }
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
+            logger.removeHandler(this);
+        }
+    }
+
     private static final class McpServer implements AutoCloseable {
         private static final Pattern ID = Pattern.compile("\"id\"\\s*:\\s*(\\d+)");
 
@@ -399,6 +462,7 @@ class McpClientFactoryTest {
         private final AtomicReference<String> customHeader = new AtomicReference<>();
         private final CountDownLatch healthCheck = new CountDownLatch(1);
         private final AtomicInteger toolLists = new AtomicInteger();
+        private final AtomicReference<String> toolsSessionId = new AtomicReference<>();
         private final AtomicBoolean requestRoots = new AtomicBoolean();
         private final CountDownLatch rootsReturned = new CountDownLatch(1);
         private final AtomicReference<String> rootsResponse = new AtomicReference<>();
@@ -476,6 +540,7 @@ class McpClientFactoryTest {
                 healthCheck.countDown();
             }
             if (body.contains("\"tools/list\"")) {
+                toolsSessionId.set(request.headers().first(HeaderNames.create("Mcp-Session-Id")).orElse(""));
                 toolLists.incrementAndGet();
                 if (requestRoots.getAndSet(false)) {
                     response.header(HeaderNames.CONTENT_TYPE, "text/event-stream")
