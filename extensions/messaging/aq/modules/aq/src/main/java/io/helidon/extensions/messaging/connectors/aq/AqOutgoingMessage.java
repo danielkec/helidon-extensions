@@ -54,7 +54,12 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
 
     private AqOutgoingMessage(AqMessageConfig<T> config) {
         this.prototype = Objects.requireNonNull(config);
-        this.entity = AqValues.outgoingBody(config.entity());
+        T source = config.entity();
+        this.entity = AqValues.body(source);
+        // The generic builder erases T. Reject a map if the snapshot could break the caller's declared type.
+        if (source instanceof Map<?, ?> && !source.getClass().isInstance(entity)) {
+            throw new IllegalArgumentException("Use AqMessage.builder(map) or AqMessage.create(map) for map payloads");
+        }
         this.properties = AqValues.properties(config.properties());
         this.headers = AqValues.headers(properties);
         MessageMetadata.Builder metadata = MessageMetadata.builder();
@@ -73,6 +78,7 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
 
     /**
      * Create an outgoing message from its construction prototype.
+     * For map payloads, obtain the prototype from {@link AqMessage#builder(Map)}.
      *
      * @param config non-null construction prototype
      * @param <T> payload type
@@ -85,6 +91,7 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
 
     /**
      * Create an outgoing message using a builder consumer.
+     * For map payloads, use {@link AqMessage#builder(Map)}.
      *
      * @param consumer non-null builder consumer
      * @param <T> payload type
@@ -99,8 +106,7 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
 
     /**
      * Create an outgoing message builder.
-     * Map entities require a detached copy assignable to the input's runtime class. Use
-     * {@link AqMessage#builder(Map)} for a read-only map snapshot of any supported map input.
+     * For a map entity, start with {@link AqMessage#builder(Map)} so the entity type is {@link Map}.
      * Buffer entity types must use {@link java.nio.ByteBuffer}, rather than a concrete buffer subclass.
      *
      * @param <T> payload type
@@ -124,7 +130,7 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
     @Override
     @SuppressWarnings("unchecked")
     public T entity() {
-        return (T) AqValues.outgoingBody(entity);
+        return (T) AqValues.body(entity);
     }
 
     @Override

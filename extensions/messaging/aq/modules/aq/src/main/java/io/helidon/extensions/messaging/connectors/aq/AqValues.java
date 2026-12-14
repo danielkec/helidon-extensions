@@ -97,39 +97,6 @@ final class AqValues {
         return value;
     }
 
-    static Object outgoingBody(Object value) {
-        if (!(value instanceof Map<?, ?> map)) {
-            return body(value);
-        }
-        // The builder erases T. A copy assignable to the input's runtime class is also assignable to T.
-        var type = map.getClass();
-        if (map == Collections.emptyMap()) {
-            return map;
-        }
-        var copy = copyMap(map);
-        if (type.isInstance(copy)) {
-            return copy;
-        }
-        var readOnly = Collections.unmodifiableMap(copy);
-        if (type.isInstance(readOnly)) {
-            return readOnly;
-        }
-        if (!copy.containsKey(null) && !copy.containsValue(null)) {
-            var immutable = Map.copyOf(copy);
-            if (type.isInstance(immutable)) {
-                return immutable;
-            }
-        }
-        if (copy.size() == 1) {
-            var entry = copy.firstEntry();
-            var singleton = Collections.singletonMap(entry.getKey(), entry.getValue());
-            if (type.isInstance(singleton)) {
-                return singleton;
-            }
-        }
-        throw new IllegalArgumentException("Use AqMessage.builder(map) or AqMessage.create(map) for " + type.getName());
-    }
-
     static Object mapValue(Object value) {
         if (value instanceof byte[] bytes) {
             return bytes.clone();

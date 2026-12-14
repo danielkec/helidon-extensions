@@ -16,17 +16,25 @@
 
 package io.helidon.extensions.messaging.connectors.aq;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Spliterator;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 import io.helidon.messaging.MessageHeaderValue;
@@ -37,6 +45,7 @@ import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class AqMessageTest {
     @Test
@@ -68,44 +77,152 @@ class AqMessageTest {
     }
 
     @Test
-    void outgoingMapBuilderAndPrototypeSnapshotApplicationMaps() {
-        byte[] bytes = {1, 2};
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("binary", bytes);
-        var built = AqOutgoingMessage.<Map<String, Object>>builder().entity(payload).build();
-        var supplied = AqOutgoingMessage.<Map<String, Object>>create(builder ->
-                builder.entity(payload).correlationId("consumer"));
-        var prototype = AqMessageConfig.<Map<String, Object>>builder().entity(payload).buildPrototype();
-        var fromPrototype = AqOutgoingMessage.create(prototype);
-        bytes[0] = 9;
-        payload.clear();
-        ((byte[]) built.entity().get("binary"))[1] = 8;
-        supplied.entity().clear();
+    void dedicatedMapFactoriesSnapshotArbitraryMapImplementations() {
+        class ApplicationMap extends LinkedHashMap<String, byte[]> {
+            private static final long serialVersionUID = 1L;
+        }
 
-        assertThat((byte[]) built.entity().get("binary"), is(new byte[]{1, 2}));
-        assertThat((byte[]) supplied.entity().get("binary"), is(new byte[]{1, 2}));
-        assertThat((byte[]) fromPrototype.entity().get("binary"), is(new byte[]{1, 2}));
-        assertThat(fromPrototype.prototype(), sameInstance(prototype));
-        assertThat(supplied.correlationId().orElseThrow(), is("consumer"));
-        assertThat(supplied.prototype().correlationId(), is(supplied.correlationId()));
+        List<Map<String, byte[]>> inputs = List.of(new ApplicationMap(),
+                                                   new TreeMap<>(Comparator.reverseOrder()),
+                                                   new IdentityHashMap<>(),
+                                                   new ConcurrentHashMap<>());
+        for (var input : inputs) {
+            byte[] bytes = {1, 2};
+            input.put("middle", bytes);
+            input.put("first", new byte[]{3});
+            input.put("last", new byte[]{4});
+            List<String> order = List.copyOf(input.keySet());
+
+            AqMessageConfig.Builder<Map<String, byte[]>> builder = AqMessage.builder(input);
+            AqMessage<Map<String, byte[]>> built = builder.build();
+            AqMessage<Map<String, byte[]>> created = AqMessage.create(input);
+            input.clear();
+            bytes[0] = 9;
+
+            for (var message : List.of(built, created)) {
+                Map<String, byte[]> read = message.entity();
+                assertThat(List.copyOf(read.keySet()), is(order));
+                assertThat(read.get("middle"), is(new byte[]{1, 2}));
+                read.get("middle")[1] = 8;
+                assertThat(message.entity().get("middle"), is(new byte[]{1, 2}));
+            }
+        }
     }
 
     @Test
-    void genericMapBuildersSnapshotImmutableInputs() {
+    void dedicatedMapPrototypeCreatesMessages() {
         byte[] bytes = {1, 2};
-        var one = AqOutgoingMessage.<Map<String, byte[]>>builder().entity(Map.of("key", bytes)).build();
-        var many = AqOutgoingMessage.<Map<String, byte[]>>create(builder -> builder.entity(Map.of("a", bytes, "b", bytes)));
-        var empty = AqMessageConfig.<Map<String, byte[]>>builder().entity(Map.of()).buildPrototype().build();
-        var singleton = AqOutgoingMessage.<Map<String, byte[]>>builder().entity(Collections.singletonMap(null, bytes)).build();
-        var emptyLegacy = AqOutgoingMessage.<Map<String, byte[]>>builder().entity(Collections.emptyMap()).build();
+        var source = new LinkedHashMap<>(Map.of("binary", bytes));
+        var prototype = AqMessage.builder(source).correlationId("order-1").buildPrototype();
+        var created = AqOutgoingMessage.create(prototype);
+        var built = prototype.build();
+        var rebuilt = AqMessageConfig.builder(prototype).build();
         bytes[0] = 9;
-        one.entity().get("key")[1] = 8;
-        assertThat(one.entity().get("key"), is(new byte[]{1, 2}));
-        assertThat(many.entity().get("b"), is(new byte[]{1, 2}));
-        assertThat(empty.entity(), is(Map.of()));
-        assertThat(emptyLegacy.entity(), is(Map.of()));
-        assertThat(singleton.entity().get(null), is(new byte[]{1, 2}));
-        assertThrows(UnsupportedOperationException.class, () -> one.entity().clear());
+        source.put("later", new byte[]{3});
+
+        for (var message : List.of(created, built)) {
+            assertThat(message.prototype(), sameInstance(prototype));
+            assertThat(message.correlationId().orElseThrow(), is("order-1"));
+            assertThat(message.entity().get("binary"), is(new byte[]{1, 2}));
+            assertThat(message.entity().containsKey("later"), is(false));
+        }
+        assertThat(rebuilt.entity().get("binary"), is(new byte[]{1, 2}));
+        var later = prototype.build().entity();
+        assertThat(later.get("binary"), is(new byte[]{9, 2}));
+        assertThat(later.get("later"), is(new byte[]{3}));
+    }
+
+    @Test
+    void copyingMetadataOntoMapBuilderPreservesItsPayloadContract() {
+        var metadata = AqMessageConfig.<Map<String, String>>builder().correlationId("order-1");
+        var built = AqMessage.builder(Map.of("order", "123")).from(metadata).build();
+        assertThat(built.entity(), is(Map.of("order", "123")));
+        assertThat(built.correlationId().orElseThrow(), is("order-1"));
+    }
+
+    @Test
+    void dedicatedMapFactoriesRejectEqualKeysEvenWhenPreviousValueIsNull() {
+        List<String> first = new ArrayList<>(List.of("key"));
+        List<String> second = new ArrayList<>(first);
+        var identity = new IdentityHashMap<List<String>, String>();
+        var sorted = new TreeMap<List<String>, String>(Comparator.comparingInt(key -> key == first ? 0 : 1));
+        for (var input : List.<Map<List<String>, String>>of(identity, sorted)) {
+            input.put(first, null);
+            input.put(second, null);
+            assertThat(input.size(), is(2));
+            assertThrows(IllegalArgumentException.class, () -> AqMessage.create(input));
+            assertThrows(IllegalArgumentException.class, () -> AqMessage.builder(input).build());
+        }
+    }
+
+    @Test
+    void genericConstructionRejectsIncompatibleMapSnapshots() {
+        var concrete = new LinkedHashMap<String, String>();
+        concrete.put("key", "value");
+        assertThrows(IllegalArgumentException.class,
+                     () -> AqOutgoingMessage.<LinkedHashMap<String, String>>builder().entity(concrete).build());
+
+        List<Map<String, String>> inputs = List.of(concrete, Map.of("key", "value"), new TreeMap<>(concrete));
+        for (var input : inputs) {
+            assertThrows(IllegalArgumentException.class,
+                         () -> AqMessage.<Map<String, String>>builder().entity(input).build());
+            assertThrows(IllegalArgumentException.class,
+                         () -> AqOutgoingMessage.<Map<String, String>>create(builder -> builder.entity(input)));
+            assertThrows(IllegalArgumentException.class,
+                         () -> AqOutgoingMessage.create(AqMessageConfig.<Map<String, String>>builder()
+                                                                    .entity(input).buildPrototype()));
+            assertThrows(IllegalArgumentException.class,
+                         () -> AqMessageConfig.<Map<String, String>>builder().entity(input).buildPrototype().build());
+        }
+        Map<String, String> compatible = Collections.unmodifiableMap(concrete);
+        var built = AqOutgoingMessage.<Map<String, String>>builder().entity(compatible).build();
+        concrete.clear();
+        assertThat(built.entity(), is(Map.of("key", "value")));
+    }
+
+    @Test
+    void replacingDedicatedFactoryEntityWithRawMapFailsAtBuild() {
+        var builder = AqMessage.builder(Map.of("order", "123"));
+        var replacement = new ConcurrentHashMap<>(Map.of("order", "456"));
+        builder.entity(replacement);
+        assertThrows(IllegalArgumentException.class, builder::build);
+    }
+
+    @Test
+    void mapSnapshotRoundTripsWithOrderedViews() throws IOException, ClassNotFoundException {
+        var source = new LinkedHashMap<String, Integer>();
+        source.put("z", 2);
+        source.put("a", 1);
+        var prototype = AqMessage.builder(source).buildPrototype();
+        var snapshot = prototype.build().entity();
+        var bytes = new ByteArrayOutputStream();
+        try (var output = new ObjectOutputStream(bytes)) {
+            output.writeObject(snapshot);
+        }
+        try (var input = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            var restored = (Map<?, ?>) input.readObject();
+            for (Map<?, ?> view : List.of(prototype.entity(), snapshot, restored)) {
+                for (var entries : List.of(view.keySet(), view.values(), view.entrySet())) {
+                    assertThat(entries.spliterator().hasCharacteristics(Spliterator.ORDERED), is(true));
+                }
+                assertThat(view.keySet().stream().toList(), is(List.of("z", "a")));
+                assertThat(view.values().stream().toList(), is(List.of(2, 1)));
+                assertThat(view.entrySet().stream().toList(), is(List.of(Map.entry("z", 2), Map.entry("a", 1))));
+            }
+        }
+    }
+
+    @Test
+    void mapPrototypeAndSnapshotRejectComputeCallbacksBeforeInvokingThem() {
+        var prototype = AqMessage.builder(Map.of("order", "123")).buildPrototype();
+        for (var map : List.of(prototype.entity(), prototype.build().entity())) {
+            assertThrows(UnsupportedOperationException.class,
+                         () -> map.compute("order", (key, value) -> fail("compute invoked its callback")));
+            assertThrows(UnsupportedOperationException.class,
+                         () -> map.computeIfPresent("order", (key, value) -> fail("computeIfPresent invoked its callback")));
+            assertThrows(UnsupportedOperationException.class,
+                         () -> map.computeIfAbsent("missing", key -> fail("computeIfAbsent invoked its callback")));
+        }
     }
 
     @Test
@@ -214,21 +331,6 @@ class AqMessageTest {
         assertThrows(IllegalArgumentException.class, () -> AqMessage.<HashMap<String, Object>>create(entity));
         assertThrows(UnsupportedOperationException.class, () -> built.entity().put("two", 2));
         assertThrows(IllegalArgumentException.class, () -> AqMessage.<HashMap<String, Object>>builder(entity));
-        var linked = new LinkedHashMap<String, Object>();
-        linked.put("first", null);
-        var concrete = AqOutgoingMessage.<LinkedHashMap<String, Object>>builder().entity(linked).build();
-        linked.clear();
-        assertThat(concrete.entity().firstEntry().getKey(), is("first"));
-        var sorted = new TreeMap<String, String>();
-        assertThrows(IllegalArgumentException.class, () -> AqOutgoingMessage.<TreeMap<String, String>>builder()
-                .entity(sorted).build());
-        var prototype = AqMessageConfig.<TreeMap<String, String>>builder().entity(sorted).buildPrototype();
-        assertThrows(IllegalArgumentException.class, () -> AqOutgoingMessage.create(prototype));
-
-        var identity = new IdentityHashMap<List<String>, String>();
-        identity.put(new ArrayList<>(List.of("key")), null);
-        identity.put(new ArrayList<>(List.of("key")), null);
-        assertThrows(IllegalArgumentException.class, () -> AqMessage.create(identity));
         Object erased = entity;
         assertThrows(IllegalArgumentException.class, () -> AqMessage.builder(erased));
         assertThrows(NullPointerException.class, () -> AqMessage.builder((Map<String, Object>) null));

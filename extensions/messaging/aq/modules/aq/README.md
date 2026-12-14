@@ -184,12 +184,13 @@ A received ObjectMessage that was not passed through an incoming converter retai
 `allow-object-messages: true` on the outgoing channel, including when its converter produces text or another
 non-object payload.
 
-Use `AqMessage.builder(map)` or `AqMessage.create(map)` to construct a map envelope. Both infer `Map<K, V>`
-even for a concrete map argument and return a read-only map from `entity()`. The generic builder, consumer factory
-and prototype also accept `Map.of(...)`, `HashMap` and `LinkedHashMap` payloads directly. Each read of a mutable
-map supplied this way returns a separate, mutable copy. If the builder cannot preserve the concrete map type,
-use the map-specific factories. Snapshot keys must be distinct under `equals` and `hashCode`. A map containing distinct
-identity keys that compare equal is rejected during snapshot creation.
+Use `AqMessage.builder(map)` or `AqMessage.create(map)` for a map payload, regardless of its implementation.
+Both declare the entity type as `Map<K, V>`. Building the message snapshots the entries in traversal order
+and copies byte-array values. Each `entity()` read returns a read-only map. Keys must be distinct under
+`equals` and `hashCode`; construction fails if two source entries would become one.
+To build a reusable prototype, use `AqMessage.builder(map).buildPrototype()`. A builder copied from that
+prototype retains the map view. When a map is supplied directly to a generic builder or builder consumer,
+construction fails if the snapshot is incompatible with the supplied map's runtime class.
 For buffers, declare the entity type as `ByteBuffer`; snapshots do not retain a concrete buffer subclass. Bytes-message
 mapping sends the buffer's remaining bytes without advancing its position.
 
