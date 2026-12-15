@@ -19,7 +19,6 @@ package io.helidon.extensions.messaging.connectors.aq;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 import io.helidon.builder.api.Prototype;
 import io.helidon.messaging.MessageHeaderValue;
@@ -119,18 +118,6 @@ final class AqMessageSupport {
         MessageMetadata.Builder metadata = MessageMetadata.builder();
         consumer.accept(metadata);
         localMetadata(builder, metadata.build());
-    }
-
-    /**
-     * Replace all local metadata using a supplier evaluated immediately.
-     *
-     * @param builder target builder
-     * @param supplier local metadata supplier
-     * @throws NullPointerException if {@code supplier} or its result is {@code null}
-     */
-    @Prototype.BuilderMethod
-    static void localMetadata(AqMessageConfig.BuilderBase<?, ?, ?> builder, Supplier<? extends MessageMetadata> supplier) {
-        localMetadata(builder, Objects.requireNonNull(supplier, "supplier").get());
     }
 
     private static String nonBlank(String value, String name) {
