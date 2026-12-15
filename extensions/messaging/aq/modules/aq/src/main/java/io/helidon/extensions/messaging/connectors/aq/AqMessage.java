@@ -17,7 +17,6 @@
 package io.helidon.extensions.messaging.connectors.aq;
 
 import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -298,11 +297,4 @@ public sealed interface AqMessage<T> extends Message<T> permits AqOutgoingMessag
      * @return properties
      */
     Map<String, Object> properties();
-
-    /**
-     * Explicit outgoing recipients.
-     *
-     * @return recipients
-     */
-    List<AqRecipient> recipients();
 }

@@ -273,7 +273,7 @@ final class AqOutgoingChannel implements OutgoingChannel {
     }
 
     private AQjmsAgent[] prepareRecipients(AqResources generation, Message<?> message) {
-        if (message instanceof AqMessage<?> aq && !aq.recipients().isEmpty()) {
+        if (message instanceof AqOutgoingMessage<?> aq && !aq.recipients().isEmpty()) {
             if (config.destinationType() != AqDestinationType.TOPIC || !(generation.producer() instanceof AQjmsProducer)) {
                 throw new MessagingException("AQ recipient lists require an Oracle AQ multi-consumer topic producer");
             }

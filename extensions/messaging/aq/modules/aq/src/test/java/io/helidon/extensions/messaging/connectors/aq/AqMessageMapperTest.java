@@ -93,7 +93,6 @@ class AqMessageMapperTest {
         assertThat(received.type(), is(outgoing.type()));
         assertThat(received.properties(), is(outgoing.properties()));
         assertThat(received.headerValue("count"), is(outgoing.headerValue("count")));
-        assertThat(received.recipients(), is(outgoing.recipients()));
         assertThat(received.messageId().orElseThrow(), is("ID:received"));
         assertThat(received.timestamp().orElseThrow(), is(42L));
         assertThat(outgoing.messageId().isEmpty(), is(true));

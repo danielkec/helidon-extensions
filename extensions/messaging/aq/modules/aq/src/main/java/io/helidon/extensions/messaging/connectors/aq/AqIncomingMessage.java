@@ -17,7 +17,6 @@
 package io.helidon.extensions.messaging.connectors.aq;
 
 import java.sql.SQLException;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -222,11 +221,6 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
     @Override
     public Map<String, Object> properties() {
         return properties;
-    }
-
-    @Override
-    public List<AqRecipient> recipients() {
-        return List.of();
     }
 
     Object entityForMapping(boolean allowObjectMessages) {

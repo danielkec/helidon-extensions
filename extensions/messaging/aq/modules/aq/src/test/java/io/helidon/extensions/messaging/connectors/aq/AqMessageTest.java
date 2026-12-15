@@ -228,7 +228,7 @@ class AqMessageTest {
     @Test
     void snapshotsBinaryBodiesAndTypedProperties() {
         byte[] bytes = {1, 2};
-        AqMessage<byte[]> message = AqMessage.builder(bytes)
+        AqOutgoingMessage<byte[]> message = AqMessage.builder(bytes)
                 .correlationId("order-1")
                 .putProperty("attempt", (short) 2)
                 .putProperty("confirmed", true)

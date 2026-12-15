@@ -209,7 +209,8 @@ binary payloads, map structure and application properties. The prototype itself 
 objects. Incoming messages use a separate connector-owned snapshot implementation and have no construction prototype.
 
 The common envelope carries the payload, correlation identifier, JMS type,
-reply-to destination, supported application properties, and explicit recipient list. Incoming metadata also
+reply-to destination, and supported application properties. `AqOutgoingMessage.recipients()` exposes the explicit
+recipient list used for sending. Incoming metadata also
 includes the provider message ID, timestamp, expiry, priority, delivery mode, redelivery state, delivery
 attempts, and AQ sender when available. Availability depends on the queue payload and provider. Properties
 are also exposed through Messaging headers. Native ADT/XML messages support AQ correlation and recipient

@@ -218,7 +218,11 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
         return properties;
     }
 
-    @Override
+    /**
+     * Explicit recipients for this outgoing message.
+     *
+     * @return recipients, or an empty list to use the destination's default routing
+     */
     public List<AqRecipient> recipients() {
         return recipients;
     }
