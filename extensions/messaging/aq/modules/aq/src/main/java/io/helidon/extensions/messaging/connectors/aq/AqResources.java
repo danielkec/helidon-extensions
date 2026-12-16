@@ -47,7 +47,7 @@ final class AqResources implements AutoCloseable {
     private final AqRuntimeConfig config;
     private final AqResourceResolver resolver;
     private final ReentrantLock lock = new ReentrantLock();
-    private final CompletableFuture<Void> ready = new CompletableFuture<>();
+    private final CompletableFuture<Long> ready = new CompletableFuture<>();
     private final CompletableFuture<Void> terminated = new CompletableFuture<>();
 
     private Connection connection;
@@ -193,6 +193,7 @@ final class AqResources implements AutoCloseable {
     }
 
     private void open(boolean incoming, Condition activation) {
+        long deadline = System.nanoTime() + TimeUnit.NANOSECONDS.convert(config.reconnect().connectTimeout());
         lock.lock();
         try {
             if (closed || started) {
@@ -207,7 +208,7 @@ final class AqResources implements AutoCloseable {
         } finally {
             lock.unlock();
         }
-        awaitReady();
+        awaitReady(deadline);
     }
 
     private void initialize(boolean incoming) {
@@ -249,7 +250,7 @@ final class AqResources implements AutoCloseable {
                 }
                 consumer = createdConsumer;
                 if (activation != null) {
-                    ready.complete(null);
+                    ready.complete(System.nanoTime());
                     lock.lock();
                     try {
                         while (!closed && !permitted) {
@@ -282,7 +283,9 @@ final class AqResources implements AutoCloseable {
                 }
                 producer = createdProducer;
             }
-            ready.complete(null);
+            if (activation == null) {
+                ready.complete(System.nanoTime());
+            }
         } catch (Throwable failure) {
             boolean activationCancelled;
             lock.lock();
@@ -401,9 +404,9 @@ final class AqResources implements AutoCloseable {
         throw new MessagingException("Oracle AQ session required for channel " + config.channelName());
     }
 
-    private void awaitReady() {
+    private void awaitReady(long deadline) {
         try {
-            ready.get(config.reconnect().connectTimeout().toMillis(), TimeUnit.MILLISECONDS);
+            AqReconnectSupport.awaitInitialization(ready, deadline);
         } catch (InterruptedException e) {
             forceClose();
             Thread.currentThread().interrupt();

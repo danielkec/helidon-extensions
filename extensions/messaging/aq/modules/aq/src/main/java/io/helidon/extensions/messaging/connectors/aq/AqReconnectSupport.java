@@ -25,6 +25,10 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import javax.jms.InvalidDestinationException;
 import javax.jms.JMSException;
@@ -58,6 +62,15 @@ final class AqReconnectSupport {
     @Prototype.ConfigFactoryMethod("retry")
     static Retry retry(Config config) {
         return defaultRetryBuilder().config(config).build();
+    }
+
+    static void awaitInitialization(CompletableFuture<Long> ready, long deadline)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        // A delayed waiter can observe a successful completion after its timed wait expired.
+        long readyAt = ready.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+        if (readyAt - deadline > 0) {
+            throw new TimeoutException();
+        }
     }
 
     static boolean recoverable(Throwable failure) {

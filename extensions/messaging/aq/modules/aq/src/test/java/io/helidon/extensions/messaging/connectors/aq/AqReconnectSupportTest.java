@@ -21,6 +21,9 @@ import java.sql.SQLRecoverableException;
 import java.sql.SQLTransientConnectionException;
 import java.util.List;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import javax.jms.JMSException;
 import javax.naming.AuthenticationException;
@@ -36,11 +39,22 @@ import org.junit.jupiter.api.Timeout;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @Timeout(5)
 class AqReconnectSupportTest {
+    @Test
+    void testInitializationDeadlineUsesCompletionTime() throws Exception {
+        // The waiter resumes after both the deadline and provider completion.
+        long deadline = System.nanoTime() - TimeUnit.SECONDS.toNanos(1);
+        AqReconnectSupport.awaitInitialization(CompletableFuture.completedFuture(deadline - 1), deadline);
+        AqReconnectSupport.awaitInitialization(CompletableFuture.completedFuture(deadline), deadline);
+        var late = CompletableFuture.completedFuture(deadline + 1);
+        assertThrows(TimeoutException.class, () -> AqReconnectSupport.awaitInitialization(late, deadline));
+    }
+
     @Test
     void testConnectionFailuresAcrossProviderChains() {
         for (Exception cause : List.of(new SQLRecoverableException("lost"),
