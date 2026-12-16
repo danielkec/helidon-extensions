@@ -95,7 +95,8 @@ final class AqDatabase implements AutoCloseable {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         try (Connection connection = administrator.getConnection();
              var statement = connection.prepareStatement(
-                     "SELECT COUNT(*) FROM V$SESSION WHERE USERNAME = ? AND STATE = 'WAITING' AND EVENT LIKE '%AQ:%'")) {
+                     "SELECT COUNT(*) FROM V$SESSION WHERE USERNAME = ? AND STATUS <> 'KILLED' "
+                             + "AND STATE = 'WAITING' AND EVENT LIKE '%AQ:%'")) {
             statement.setString(1, schema);
             while (System.nanoTime() < deadline) {
                 try (var result = statement.executeQuery()) {
@@ -113,7 +114,8 @@ final class AqDatabase implements AutoCloseable {
     void killDequeueAndAwaitRollback() throws SQLException, InterruptedException {
         try (Connection connection = administrator.getConnection();
              var query = connection.prepareStatement("SELECT s.sid, s.serial#, t.xid FROM v$session s "
-                                                             + "JOIN v$transaction t ON t.addr = s.taddr WHERE s.username = ?")) {
+                                                             + "JOIN v$transaction t ON t.addr = s.taddr "
+                                                             + "WHERE s.username = ? AND s.status <> 'KILLED'")) {
             query.setString(1, schema);
             String session;
             byte[] transaction;
@@ -127,7 +129,9 @@ final class AqDatabase implements AutoCloseable {
                     throw new AssertionError("Cannot identify the dequeue among multiple active AQ transactions");
                 }
             }
-            killSession(connection, session);
+            if (!killSession(connection, session)) {
+                throw new AssertionError("The dequeue session disappeared before termination: " + session);
+            }
             // Oracle can mark a session for termination before undoing its work.
             try (var active = connection.prepareStatement("SELECT 1 FROM v$transaction WHERE xid = ?")) {
                 active.setBytes(1, transaction);
@@ -146,20 +150,16 @@ final class AqDatabase implements AutoCloseable {
     }
 
     int killSessions() throws SQLException {
-        List<String> sessions = new ArrayList<>();
-        try (Connection connection = administrator.getConnection();
-             var query = connection.prepareStatement("SELECT SID, SERIAL# FROM V$SESSION WHERE USERNAME = ?")) {
-            query.setString(1, schema);
-            try (var result = query.executeQuery()) {
-                while (result.next()) {
-                    sessions.add(result.getInt(1) + "," + result.getInt(2));
+        int killed = 0;
+        try (Connection connection = administrator.getConnection()) {
+            // Only target the original sessions. A reconnect can start before this loop finishes.
+            for (String session : liveSessions(connection)) {
+                if (killSession(connection, session)) {
+                    killed++;
                 }
             }
-            for (String session : sessions) {
-                killSession(connection, session);
-            }
         }
-        return sessions.size();
+        return killed;
     }
 
     @Override
@@ -200,12 +200,33 @@ final class AqDatabase implements AutoCloseable {
         }
     }
 
-    private static void killSession(Connection connection, String session) throws SQLException {
+    private List<String> liveSessions(Connection connection) throws SQLException {
+        List<String> sessions = new ArrayList<>();
+        try (var query = connection.prepareStatement(
+                "SELECT SID, SERIAL# FROM V$SESSION WHERE USERNAME = ? AND STATUS <> 'KILLED'")) {
+            query.setString(1, schema);
+            try (var result = query.executeQuery()) {
+                while (result.next()) {
+                    sessions.add(result.getInt(1) + "," + result.getInt(2));
+                }
+            }
+        }
+        return sessions;
+    }
+
+    private boolean killSession(Connection connection, String session) throws SQLException {
         try (var statement = connection.createStatement()) {
-            statement.execute("ALTER SYSTEM KILL SESSION '" + session + "' IMMEDIATE");
-        } catch (SQLException e) {
-            // The session has already disappeared or Oracle has marked it for termination.
-            if (e.getErrorCode() != 30 && e.getErrorCode() != 31) {
+            try {
+                statement.execute("ALTER SYSTEM KILL SESSION '" + session + "' IMMEDIATE");
+                return true;
+            } catch (SQLException e) {
+                if (e.getErrorCode() == 31) {
+                    return true; // Oracle marked the session for termination.
+                }
+                // Oracle Free can also report ORA-00026 for a session that disappeared after selection.
+                if (e.getErrorCode() == 30 || (e.getErrorCode() == 26 && !liveSessions(connection).contains(session))) {
+                    return false;
+                }
                 throw e;
             }
         }
