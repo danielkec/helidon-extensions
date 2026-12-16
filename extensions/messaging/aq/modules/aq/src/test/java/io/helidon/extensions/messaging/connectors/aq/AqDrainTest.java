@@ -19,12 +19,17 @@ package io.helidon.extensions.messaging.connectors.aq;
 import java.sql.SQLRecoverableException;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.LockSupport;
 
 import javax.jms.Connection;
 import javax.jms.ConnectionFactory;
@@ -55,6 +60,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -308,6 +314,297 @@ class AqDrainTest {
     }
 
     @Test
+    void testForceCloseInterruptsFactoryAgainAfterDrain() throws Exception {
+        Client client = client();
+        CountDownLatch creating = new CountDownLatch(1);
+        CountDownLatch drained = new CountDownLatch(1);
+        CountDownLatch drainComplete = new CountDownLatch(1);
+        CountDownLatch waitingAgain = new CountDownLatch(1);
+        CountDownLatch interruptedAgain = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(client.factory().createConnection()).thenAnswer(_ -> {
+            creating.countDown();
+            awaitIgnoringInterruption(drainComplete, drained);
+            // Consume any pending drain interrupts before allowing force to run.
+            Thread.interrupted();
+            waitingAgain.countDown();
+            try {
+                release.await();
+                return client.connection();
+            } catch (InterruptedException _) {
+                interruptedAgain.countDown();
+                throw new JMSException("factory cancelled");
+            }
+        });
+        AqIncomingChannel channel = incoming(client, AqReconnectConfig.create(), Duration.ofSeconds(30));
+        FutureTask<Void> run = run(channel, reservation());
+        Thread runner = Thread.ofVirtual().start(run);
+        try {
+            assertThat(creating.await(2, TimeUnit.SECONDS), is(true));
+            channel.drain();
+            assertThat(drained.await(2, TimeUnit.SECONDS), is(true));
+            awaitCleanupWait(runner);
+            drainComplete.countDown();
+            assertThat(waitingAgain.await(2, TimeUnit.SECONDS), is(true));
+            channel.forceClose();
+            assertThat(interruptedAgain.await(1, TimeUnit.SECONDS), is(true));
+            run.get(2, TimeUnit.SECONDS);
+        } finally {
+            drainComplete.countDown();
+            release.countDown();
+            channel.forceClose();
+            runner.join(Duration.ofSeconds(2));
+            channel.close();
+        }
+        verify(client.factory()).createConnection();
+        verify(client.connection(), never()).start();
+        verify(client.consumer(), never()).receive(30_000);
+    }
+
+    @Test
+    void testDrainBeforeGraphActivationClosesPreparedConnection() throws Exception {
+        Client client = client();
+        AqIncomingChannel channel = incoming(client);
+        IncomingConnectorContext context = mock(IncomingConnectorContext.class);
+        CountDownLatch prepared = new CountDownLatch(1);
+        CountDownLatch releaseGraph = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        when(context.maxDeliveryMessages()).thenReturn(1);
+        when(context.awaitRunning()).thenAnswer(_ -> {
+            prepared.countDown();
+            releaseGraph.await();
+            return true;
+        });
+        doAnswer(_ -> {
+            closed.countDown();
+            return null;
+        }).when(client.connection()).close();
+
+        FutureTask<Void> run = new FutureTask<>(() -> {
+            channel.run(context);
+            return null;
+        });
+        Thread runner = Thread.ofVirtual().start(run);
+        try {
+            assertThat("consumer prepared before graph activation", prepared.await(2, TimeUnit.SECONDS), is(true));
+            channel.drain();
+            assertThat("drain closes the prepared connection", closed.await(2, TimeUnit.SECONDS), is(true));
+            releaseGraph.countDown();
+            run.get(2, TimeUnit.SECONDS);
+        } finally {
+            releaseGraph.countDown();
+            channel.forceClose();
+            runner.join(Duration.ofSeconds(2));
+            channel.close();
+        }
+
+        var order = inOrder(client.session(), context, client.connection());
+        order.verify(client.session()).createConsumer(any(Queue.class), isNull(), eq(false));
+        order.verify(context).awaitRunning();
+        order.verify(client.connection()).close();
+        verify(client.connection(), never()).start();
+        verify(context, never()).tryReserveDelivery();
+        verify(client.consumer(), never()).receive(30_000);
+    }
+
+    @Test
+    void testDrainDuringInitialConnectionStartUnblocksProviderWithoutReceiving() throws Exception {
+        Client client = client();
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch releaseStart = new CountDownLatch(1);
+        CountDownLatch connectionClosed = new CountDownLatch(1);
+        CountDownLatch startCancelled = new CountDownLatch(1);
+        doAnswer(_ -> {
+            starting.countDown();
+            try {
+                releaseStart.await();
+            } catch (InterruptedException _) {
+                connectionClosed.await();
+                startCancelled.countDown();
+            }
+            throw new JMSException("connection start cancelled");
+        }).when(client.connection()).start();
+        doAnswer(_ -> {
+            connectionClosed.countDown();
+            return null;
+        }).when(client.connection()).close();
+        ConnectorDeliveryReservation reservation = reservation();
+        AqIncomingChannel channel = incoming(client);
+        FutureTask<Void> run = run(channel, reservation);
+        Thread runner = Thread.ofVirtual().start(run);
+        try {
+            assertThat(starting.await(2, TimeUnit.SECONDS), is(true));
+            channel.drain();
+            assertThat(startCancelled.await(2, TimeUnit.SECONDS), is(true));
+            run.get(2, TimeUnit.SECONDS);
+        } finally {
+            releaseStart.countDown();
+            connectionClosed.countDown();
+            channel.forceClose();
+            runner.join(Duration.ofSeconds(2));
+            channel.close();
+        }
+        verify(client.factory()).createConnection();
+        verify(client.connection()).close();
+        verify(client.consumer(), never()).receive(30_000);
+        verify(reservation, never()).start(any(MessageBatch.class));
+    }
+
+    @Test
+    void testFatalStartErrorAfterDrainIsReportedByRunOrClose() throws Exception {
+        Client client = client();
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        CountDownLatch releaseStart = new CountDownLatch(1);
+        LinkageError failure = new LinkageError("provider failed during start");
+        doAnswer(_ -> {
+            starting.countDown();
+            awaitIgnoringInterruption(releaseStart, interrupted);
+            throw failure;
+        }).when(client.connection()).start();
+        AqIncomingChannel channel = incoming(client);
+        FutureTask<Void> run = run(channel, reservation());
+        FutureTask<Void> close = new FutureTask<>(channel::close, null);
+        Thread runner = Thread.ofVirtual().start(run);
+        try {
+            assertThat(starting.await(2, TimeUnit.SECONDS), is(true));
+            channel.drain();
+            assertThat(interrupted.await(2, TimeUnit.SECONDS), is(true));
+            releaseStart.countDown();
+            assertThat(runner.join(Duration.ofSeconds(2)), is(true));
+        } finally {
+            releaseStart.countDown();
+            if (runner.isAlive()) {
+                channel.forceClose();
+                runner.join(Duration.ofSeconds(2));
+            }
+            close.run();
+        }
+
+        boolean reported = false;
+        for (var outcome : List.of(run, close)) {
+            try {
+                outcome.get(2, TimeUnit.SECONDS);
+            } catch (ExecutionException e) {
+                Throwable thrown = e.getCause();
+                assertThat(thrown instanceof MessagingException ? thrown.getCause() : thrown, sameInstance(failure));
+                reported = true;
+            }
+        }
+        assertThat("run or close reports the provider error", reported, is(true));
+        verify(client.connection()).close();
+        verify(client.consumer(), never()).receive(30_000);
+    }
+
+    @Test
+    void testFatalStartErrorAfterForceIsVisibleBeforeConnectionCloses() throws Exception {
+        Client client = client();
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch releaseStart = new CountDownLatch(1);
+        CountDownLatch releaseClose = new CountDownLatch(1);
+        var reported = new CompletableFuture<Throwable>();
+        LinkageError failure = new LinkageError("provider failed after force");
+        doAnswer(_ -> {
+            Thread.currentThread().setUncaughtExceptionHandler((_, error) -> reported.complete(error));
+            starting.countDown();
+            awaitIgnoringInterruption(releaseStart, interrupted);
+            throw failure;
+        }).when(client.connection()).start();
+        doAnswer(_ -> {
+            closing.countDown();
+            releaseClose.await();
+            return null;
+        }).when(client.connection()).close();
+        AqIncomingChannel channel = incoming(client);
+        FutureTask<Void> run = run(channel, reservation());
+        Thread runner = Thread.ofVirtual().start(run);
+        try {
+            assertThat(starting.await(2, TimeUnit.SECONDS), is(true));
+            channel.forceClose();
+            assertThat(interrupted.await(2, TimeUnit.SECONDS), is(true));
+            assertThat(closing.await(2, TimeUnit.SECONDS), is(true));
+            run.get(2, TimeUnit.SECONDS);
+            releaseStart.countDown();
+            assertThat(reported.get(2, TimeUnit.SECONDS), sameInstance(failure));
+        } finally {
+            releaseStart.countDown();
+            releaseClose.countDown();
+            runner.join(Duration.ofSeconds(2));
+        }
+        assertThat(assertThrows(LinkageError.class, channel::close), sameInstance(failure));
+    }
+
+    @Test
+    void testExternalCloseWaitsForActivationCleanupAfterForce() throws Exception {
+        Client client = client();
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch startCancelled = new CountDownLatch(1);
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch releaseClose = new CountDownLatch(1);
+        doAnswer(_ -> {
+            starting.countDown();
+            try {
+                releaseClose.await();
+            } catch (InterruptedException _) {
+                startCancelled.countDown();
+                throw new JMSException("connection start cancelled");
+            }
+            return null;
+        }).when(client.connection()).start();
+        doAnswer(_ -> {
+            closing.countDown();
+            releaseClose.await();
+            return null;
+        }).when(client.connection()).close();
+        AqIncomingChannel channel = incoming(client, AqReconnectConfig.create(), Duration.ofSeconds(30));
+        FutureTask<Void> run = run(channel, reservation());
+        FutureTask<Void> close = new FutureTask<>(channel::close, null);
+        Thread runner = Thread.ofVirtual().start(run);
+        Thread closer = null;
+        try {
+            assertThat(starting.await(2, TimeUnit.SECONDS), is(true));
+            channel.drain();
+            assertThat(startCancelled.await(2, TimeUnit.SECONDS), is(true));
+            assertThat(closing.await(2, TimeUnit.SECONDS), is(true));
+            awaitCleanupWait(runner);
+
+            channel.forceClose();
+            run.get(2, TimeUnit.SECONDS);
+            closer = Thread.ofVirtual().start(close);
+            awaitCleanupWait(closer);
+            releaseClose.countDown();
+            close.get(2, TimeUnit.SECONDS);
+        } finally {
+            releaseClose.countDown();
+            channel.forceClose();
+            runner.join(Duration.ofSeconds(2));
+            if (closer != null) {
+                closer.join(Duration.ofSeconds(2));
+            }
+            channel.close();
+        }
+        verify(client.connection()).close();
+        verify(client.consumer(), never()).receive(30_000);
+    }
+
+    @Test
+    void testProviderCloseExceptionWithoutCauseIsPreserved() throws Exception {
+        Client client = client();
+        var failure = new CompletionException("close failed", null);
+        doThrow(failure).when(client.connection()).close();
+        AqIncomingChannel channel = incoming(client);
+        IncomingConnectorContext context = mock(IncomingConnectorContext.class);
+        when(context.maxDeliveryMessages()).thenReturn(1);
+        when(context.awaitRunning()).thenReturn(false);
+
+        var result = assertThrows(MessagingException.class, () -> channel.run(context));
+        assertThat(result.getCause(), sameInstance(failure));
+        assertThat(assertThrows(MessagingException.class, channel::close).getCause(), sameInstance(failure));
+    }
+
+    @Test
     void testConnectionCloseFailureIsReportedAfterCancelledReceive() throws Exception {
         Client client = client();
         CountDownLatch receiving = new CountDownLatch(1);
@@ -427,6 +724,15 @@ class AqDrainTest {
         verify(healthy.consumer()).receive(30_000);
     }
 
+    private static void awaitCleanupWait(Thread thread) throws InterruptedException {
+        // Preparation waits on a future and activation uses an untimed condition. Only cleanup uses a timed condition.
+        while (thread.isAlive() && (thread.getState() != Thread.State.TIMED_WAITING
+                || !(LockSupport.getBlocker(thread) instanceof Condition))) {
+            TimeUnit.MILLISECONDS.sleep(1);
+        }
+        assertThat("cleanup must still be pending", thread.isAlive(), is(true));
+    }
+
     private static void loseConnection(Client client) throws JMSException {
         JMSException failure = new JMSException("connection lost");
         failure.setLinkedException(new SQLRecoverableException("connection lost", "08006"));
@@ -475,13 +781,17 @@ class AqDrainTest {
     }
 
     private static AqIncomingChannel incoming(Client client, AqReconnectConfig reconnect) {
+        return incoming(client, reconnect, Duration.ofSeconds(2));
+    }
+
+    private static AqIncomingChannel incoming(Client client, AqReconnectConfig reconnect, Duration closeTimeout) {
         AqRuntimeConfig config = AqRuntimeConfig.incoming(AqConnectorConfig.builder()
                 .name("aq")
                 .connectionFactory(client.factory())
                 .reconnect(reconnect)
                 .destination("ORDERS")
                 .receiveTimeout(Duration.ofSeconds(30))
-                .closeTimeout(Duration.ofSeconds(2))
+                .closeTimeout(closeTimeout)
                 .buildPrototype(), channelConfig());
         return new AqIncomingChannel(config, new AqResourceResolver(mock(ServiceRegistry.class)));
     }

@@ -17,12 +17,6 @@
 package io.helidon.extensions.messaging.connectors.aq;
 
 import java.util.Objects;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.Condition;
-import java.util.concurrent.locks.ReentrantLock;
 
 import javax.jms.JMSException;
 import javax.jms.Message;
@@ -38,205 +32,112 @@ import io.helidon.messaging.spi.IncomingChannel;
  * Serial receive/process/settle loop on the Messaging-owned source thread.
  */
 final class AqIncomingChannel implements IncomingChannel {
-    private final AqRuntimeConfig config;
-    private final AqResourceManager resources;
-    private final AtomicBoolean started = new AtomicBoolean();
-    private final AtomicBoolean draining = new AtomicBoolean();
-    private final AtomicBoolean closed = new AtomicBoolean();
-    private final AtomicReference<Thread> owner = new AtomicReference<>();
-    private final AtomicReference<ConnectorDelivery> activeDelivery = new AtomicReference<>();
-    private final CountDownLatch acquisitionStopped = new CountDownLatch(1);
-    private final CountDownLatch finished = new CountDownLatch(1);
-    private final ReentrantLock deliveryLock = new ReentrantLock();
-    private final Condition deliveryPublished = deliveryLock.newCondition();
+    private static final System.Logger LOGGER = System.getLogger(AqIncomingChannel.class.getName());
 
-    private boolean deliveryStarting;
-    private boolean receiving;
-    private boolean receiveInterrupted;
+    private final AqRuntimeConfig config;
+    private final AqIncomingLifecycle lifecycle;
 
     AqIncomingChannel(AqRuntimeConfig config, AqResourceResolver resolver) {
         this.config = Objects.requireNonNull(config);
-        this.resources = new AqResourceManager(config, resolver, true);
+        this.lifecycle = new AqIncomingLifecycle(config, resolver);
     }
 
     @Override
     public void run(IncomingConnectorContext context) {
         Objects.requireNonNull(context);
-        if (!started.compareAndSet(false, true)) {
-            throw new IllegalStateException("AQ incoming channel can only run once");
+        if (!lifecycle.start()) {
+            return;
         }
-        owner.set(Thread.currentThread());
         Throwable failure = null;
         try {
-            if (closed.get() || draining.get()) {
-                return;
-            }
             if (context.maxDeliveryMessages() < 1) {
                 throw new MessagingException("AQ incoming channel requires capacity for one message");
             }
-            AqResources initial;
-            try {
-                initial = resources.open();
-            } catch (RuntimeException e) {
-                if (closed.get() || draining.get()) {
-                    return;
-                }
-                throw e;
-            }
-            if (!context.awaitRunning() || closed.get() || draining.get()) {
+            AqResources initial = lifecycle.prepare();
+            if (initial == null || !context.awaitRunning() || !lifecycle.activate(initial)) {
                 return;
             }
-            try {
-                initial.beginReceiving();
-            } catch (JMSException | RuntimeException e) {
-                if (!recover(initial, e)) {
-                    throw e;
-                }
-            }
-            while (!closed.get() && !draining.get()) {
-                AqResources current = resources.awaitReady();
-                if (current == null || closed.get() || draining.get()) {
-                    break;
-                }
-                var available = context.tryReserveDelivery();
-                if (available.isEmpty()) {
-                    if (acquisitionStopped.await(10, TimeUnit.MILLISECONDS)) {
-                        break;
-                    }
-                    continue;
-                }
-                try (var reservation = available.orElseThrow()) {
-                    if (!closed.get() && !draining.get()) {
-                        receive(current, reservation);
-                    }
-                }
-            }
+            receiveLoop(context);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            if (!closed.get()) {
-                failure = new MessagingException("Interrupted AQ incoming channel " + config.channelName(), e);
-                throw (MessagingException) failure;
-            }
-        } catch (JMSException e) {
-            if (!closed.get()) {
-                failure = new MessagingException("AQ receive or settlement failed on " + config.channelName(), e);
-                throw (MessagingException) failure;
+            if (!lifecycle.forced()) {
+                var interrupted = new MessagingException("Interrupted AQ incoming channel " + config.channelName(), e);
+                failure = interrupted;
+                throw interrupted;
             }
         } catch (RuntimeException | Error e) {
-            if (!closed.get() || e instanceof Error) {
-                failure = e;
-                throw e;
-            }
+            failure = e;
+            throw e;
         } finally {
-            closed.set(true);
             try {
-                resources.close();
+                lifecycle.finish();
             } catch (RuntimeException | Error closeFailure) {
-                if (failure != null) {
-                    failure.addSuppressed(closeFailure);
-                } else {
+                if (failure == null) {
                     throw closeFailure;
                 }
-            } finally {
-                owner.set(null);
-                finished.countDown();
+                if (failure != closeFailure) {
+                    failure.addSuppressed(closeFailure);
+                }
             }
         }
     }
 
     @Override
     public void drain() {
-        deliveryLock.lock();
-        try {
-            if (!draining.compareAndSet(false, true)) {
-                return;
-            }
-            acquisitionStopped.countDown();
-            resources.stopRecovery();
-            if (receiving) {
-                Thread running = owner.get();
-                if (!closed.get() && running != null && running != Thread.currentThread() && !running.isInterrupted()) {
-                    // AQ's native JDBC dequeue can ignore consumer.close cancellation while blocked in socket I/O.
-                    receiveInterrupted = true;
-                    running.interrupt();
-                }
-            }
-        } finally {
-            deliveryLock.unlock();
-        }
+        lifecycle.drain();
     }
 
     @Override
     public void forceClose() {
-        closed.set(true);
-        drain();
-        resources.forceClose();
-        ConnectorDelivery delivery = activeDelivery.get();
-        if (delivery != null) {
-            delivery.cancel();
-        }
-        Thread running = owner.get();
-        if (running != null && running != Thread.currentThread()) {
-            running.interrupt();
-        }
+        lifecycle.forceClose();
     }
 
     @Override
     public void close() {
-        drain();
-        if (!started.get()) {
-            closed.set(true);
-            resources.close();
-            return;
-        }
-        if (owner.get() == Thread.currentThread() || isDeliveryThread()) {
-            return;
-        }
+        lifecycle.close();
+    }
+
+    private void receiveLoop(IncomingConnectorContext context) throws InterruptedException {
         try {
-            if (!finished.await(config.closeTimeout().toMillis(), TimeUnit.MILLISECONDS)) {
-                forceClose();
-                throw new MessagingException("Timed out draining AQ channel " + config.channelName());
+            AqResources current;
+            while ((current = lifecycle.ready()) != null) {
+                var available = context.tryReserveDelivery();
+                if (available.isEmpty()) {
+                    lifecycle.awaitCapacity();
+                    continue;
+                }
+                try (var reservation = available.orElseThrow()) {
+                    if (lifecycle.beginReceive()) {
+                        receive(current, reservation);
+                    }
+                }
             }
-            resources.close();
-        } catch (InterruptedException e) {
-            forceClose();
-            Thread.currentThread().interrupt();
-            throw new MessagingException("Interrupted while draining AQ channel " + config.channelName(), e);
+        } catch (JMSException e) {
+            if (!lifecycle.forced()) {
+                throw new MessagingException("AQ receive or settlement failed on " + config.channelName(), e);
+            }
+        } catch (RuntimeException e) {
+            if (!lifecycle.forced()) {
+                throw e;
+            }
         }
     }
 
     private void receive(AqResources current, ConnectorDeliveryReservation reservation) throws JMSException {
-        Message nativeMessage;
-        deliveryLock.lock();
+        Message nativeMessage = null;
         try {
-            if (closed.get() || draining.get()) {
-                return;
+            try {
+                nativeMessage = current.consumer().receive(config.receiveTimeout().toMillis());
+            } finally {
+                lifecycle.endReceive(nativeMessage != null);
             }
-            receiving = true;
-        } finally {
-            deliveryLock.unlock();
-        }
-        try {
-            nativeMessage = current.consumer().receive(config.receiveTimeout().toMillis());
         } catch (JMSException | RuntimeException e) {
-            if (draining.get() || recover(current, e)) {
+            if (lifecycle.stopping() || lifecycle.recover(current, e)) {
                 return;
             }
             throw e;
-        } finally {
-            deliveryLock.lock();
-            try {
-                receiving = false;
-                if (receiveInterrupted && !closed.get()) {
-                    // A message can win the drain race. Its processing and settlement must not inherit this interrupt.
-                    Thread.interrupted();
-                }
-                receiveInterrupted = false;
-            } finally {
-                deliveryLock.unlock();
-            }
         }
-        if (nativeMessage == null || closed.get()) {
+        if (nativeMessage == null || lifecycle.forced()) {
             return;
         }
         ConnectorDelivery delivery = null;
@@ -248,9 +149,7 @@ final class AqIncomingChannel implements IncomingChannel {
             try {
                 message = AqMessageMapper.fromNative(nativeMessage, config);
             } catch (RuntimeException e) {
-                if (e instanceof AqMappingException && recover(current, e)) {
-                    // Snapshotting can still access the provider. Retiring its failed generation abandons this
-                    // dequeue without dispatching a partial payload or treating connection loss as a poison message.
+                if (e instanceof AqMappingException && lifecycle.recover(current, e)) {
                     abandonRequired = false;
                     return;
                 }
@@ -258,15 +157,15 @@ final class AqIncomingChannel implements IncomingChannel {
                 message = AqMessageMapper.metadataOnly(nativeMessage);
             }
             MessageBatch<?> batch = MessageBatch.create(message);
-            if (closed.get()) {
+            if (lifecycle.forced()) {
                 return;
             }
-            delivery = startDelivery(reservation, batch, mappingFailure);
-            if (closed.get()) {
-                delivery.cancel();
-            }
+            delivery = mappingFailure == null
+                    ? reservation.start(batch)
+                    : reservation.startFailed(batch, mappingFailure);
+            lifecycle.published(delivery);
             delivery.await();
-            if (closed.get()) {
+            if (!lifecycle.beginSettlement()) {
                 return;
             }
             try {
@@ -276,11 +175,14 @@ final class AqIncomingChannel implements IncomingChannel {
                     nativeMessage.acknowledge();
                 }
             } catch (JMSException | RuntimeException e) {
-                if (!recover(current, e)) {
+                if (!lifecycle.recover(current, e)) {
+                    if (lifecycle.forced()) {
+                        LOGGER.log(System.Logger.Level.WARNING,
+                                   "AQ settlement outcome is unknown after forced shutdown on " + config.channelName(), e);
+                    }
                     throw e;
                 }
-                // The old generation is retired. Let Oracle decide whether to redeliver an uncertain settlement;
-                // do not roll back or repeat the handler through the replacement session.
+                // Oracle decides whether an uncertain settlement is redelivered on the replacement.
             }
             abandonRequired = false;
         } catch (JMSException | RuntimeException | Error e) {
@@ -288,75 +190,19 @@ final class AqIncomingChannel implements IncomingChannel {
             throw e;
         } finally {
             try {
-                if (abandonRequired) {
+                if (abandonRequired && lifecycle.beginSettlement()) {
                     abandon(current, failure);
                 }
             } finally {
+                lifecycle.released();
                 if (delivery != null) {
-                    activeDelivery.compareAndSet(delivery, null);
                     delivery.close();
                 }
             }
         }
     }
 
-    private ConnectorDelivery startDelivery(ConnectorDeliveryReservation reservation,
-                                             MessageBatch<?> batch,
-                                             RuntimeException mappingFailure) {
-        deliveryLock.lock();
-        try {
-            deliveryStarting = true;
-        } finally {
-            deliveryLock.unlock();
-        }
-        ConnectorDelivery delivery = null;
-        try {
-            delivery = mappingFailure == null
-                    ? reservation.start(batch)
-                    : reservation.startFailed(batch, mappingFailure);
-            return delivery;
-        } finally {
-            deliveryLock.lock();
-            try {
-                activeDelivery.set(delivery);
-                deliveryStarting = false;
-                deliveryPublished.signalAll();
-            } finally {
-                deliveryLock.unlock();
-            }
-        }
-    }
-
-    private boolean isDeliveryThread() {
-        deliveryLock.lock();
-        try {
-            long remaining = TimeUnit.MILLISECONDS.toNanos(config.closeTimeout().toMillis());
-            while (deliveryStarting) {
-                if (remaining <= 0) {
-                    forceClose();
-                    throw new MessagingException("Timed out waiting for AQ delivery handoff");
-                }
-                remaining = deliveryPublished.awaitNanos(remaining);
-            }
-            ConnectorDelivery delivery = activeDelivery.get();
-            return delivery != null && delivery.isCurrentThread();
-        } catch (InterruptedException e) {
-            forceClose();
-            Thread.currentThread().interrupt();
-            throw new MessagingException("Interrupted while closing AQ delivery", e);
-        } finally {
-            deliveryLock.unlock();
-        }
-    }
-
-    private boolean recover(AqResources current, Throwable failure) {
-        return !closed.get() && !draining.get() && resources.reconnect(current, failure);
-    }
-
     private void abandon(AqResources current, Throwable failure) throws JMSException {
-        if (closed.get()) {
-            return;
-        }
         try {
             if (config.transacted()) {
                 current.session().rollback();
@@ -364,10 +210,11 @@ final class AqIncomingChannel implements IncomingChannel {
                 current.session().recover();
             }
         } catch (JMSException | RuntimeException e) {
-            if (failure != null) {
-                failure.addSuppressed(e);
-            } else {
+            if (failure == null) {
                 throw e;
+            }
+            if (failure != e) {
+                failure.addSuppressed(e);
             }
         }
     }

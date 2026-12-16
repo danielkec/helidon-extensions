@@ -43,7 +43,9 @@ import io.helidon.messaging.ConnectorDeliveryReservation;
 import io.helidon.messaging.IncomingConnectorContext;
 import io.helidon.messaging.Message;
 import io.helidon.messaging.MessageBatch;
+import io.helidon.messaging.MessagingChannel;
 import io.helidon.messaging.MessagingException;
+import io.helidon.messaging.MessagingGraph;
 import io.helidon.service.registry.ServiceRegistry;
 
 import org.junit.jupiter.api.Test;
@@ -319,6 +321,91 @@ class AqTransportLifecycleTest {
         verify(client.session(), never()).commit();
         verify(reservation).close();
         verify(client.connection()).close();
+    }
+
+    @Test
+    void testForceCloseDuringHandoffCancelsLateDelivery() throws Exception {
+        Client client = client(true);
+        TextMessage nativeMessage = message();
+        when(client.consumer().receive(100)).thenReturn(nativeMessage);
+        ConnectorDelivery delivery = mock(ConnectorDelivery.class);
+        ConnectorDeliveryReservation reservation = mock(ConnectorDeliveryReservation.class);
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch publish = new CountDownLatch(1);
+        when(reservation.start(any(MessageBatch.class))).thenAnswer(_ -> {
+            starting.countDown();
+            awaitIgnoringInterruption(publish);
+            return delivery;
+        });
+        doAnswer(_ -> {
+            verify(delivery).cancel();
+            return null;
+        }).when(delivery).await();
+        AqIncomingChannel channel = new AqIncomingChannel(config(client.factory(), true), resolver());
+        FutureTask<Void> run = new FutureTask<>(() -> {
+            channel.run(context(reservation));
+            return null;
+        });
+        Thread runner = Thread.ofVirtual().start(run);
+        try {
+            assertThat(starting.await(2, TimeUnit.SECONDS), is(true));
+            FutureTask<Void> force = new FutureTask<>(channel::forceClose, null);
+            Thread.ofVirtual().start(force);
+            force.get(2, TimeUnit.SECONDS);
+            verify(delivery, never()).cancel();
+            verify(reservation, never()).close();
+            publish.countDown();
+            run.get(2, TimeUnit.SECONDS);
+        } finally {
+            publish.countDown();
+            channel.forceClose();
+            runner.join(Duration.ofSeconds(2));
+            channel.close();
+        }
+
+        assertThat(runner.isAlive(), is(false));
+        var order = inOrder(delivery, reservation);
+        order.verify(delivery).cancel();
+        order.verify(delivery).close();
+        order.verify(reservation).close();
+        verify(client.session(), never()).commit();
+        verify(client.connection()).close();
+    }
+
+    @Test
+    void testCloseFromDeliveryHandlerReturnsBeforeSettlement() throws Exception {
+        Client client = client(true);
+        TextMessage nativeMessage = message();
+        when(client.consumer().receive(100)).thenReturn(nativeMessage);
+        AqIncomingChannel incoming = new AqIncomingChannel(config(client.factory(), true), resolver());
+        var channel = MessagingChannel.create("orders", String.class);
+        var graphReference = new AtomicReference<MessagingGraph>();
+        CountDownLatch closeReturned = new CountDownLatch(1);
+        doAnswer(_ -> {
+            assertThat(closeReturned.getCount(), is(0L));
+            return null;
+        }).when(client.session()).commit();
+        try (var graph = MessagingGraph.builder()
+                .shutdownTimeout(Duration.ofSeconds(2))
+                .channel(channel)
+                .incomingChannel(channel, incoming)
+                .payloadSink(channel, _ -> {
+                    incoming.close();
+                    // Begin graph shutdown before the drained source exits.
+                    graphReference.get().close();
+                    closeReturned.countDown();
+                })
+                .build()) {
+            graphReference.set(graph);
+            graph.start();
+            assertThat(closeReturned.await(2, TimeUnit.SECONDS), is(true));
+        }
+
+        verify(client.consumer()).receive(100);
+        var order = inOrder(client.session(), client.connection());
+        order.verify(client.session()).commit();
+        order.verify(client.connection()).close();
+        verify(client.session(), never()).rollback();
     }
 
     @Test

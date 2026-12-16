@@ -20,6 +20,7 @@ import java.sql.SQLRecoverableException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.Optional;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -111,8 +112,64 @@ class AqIncomingReconnectTest {
 
         verify(context).awaitRunning();
         verify(first.consumer(), never()).receive(100);
-        verify(second.connection()).start();
+        var order = inOrder(first.connection(), second.connection(), second.consumer());
+        order.verify(first.connection()).start();
+        order.verify(first.connection()).close();
+        order.verify(second.connection()).start();
+        order.verify(second.consumer()).receive(100);
         verify(second.session()).commit();
+    }
+
+    @Test
+    void testUnclassifiedInitialConnectionStartFailureRemainsTerminal() throws Exception {
+        Client first = client(true);
+        ConnectionFactory factory = factory(first, client(true));
+        JMSException failure = new JMSException("start rejected");
+        doThrow(failure).when(first.connection()).start();
+        IncomingConnectorContext context = context(reservation(mock(ConnectorDelivery.class)));
+        AqIncomingChannel channel = channel(factory, true, policy());
+
+        MessagingException result = assertThrows(MessagingException.class, () -> channel.run(context));
+        channel.close();
+
+        assertThat(result.getCause(), sameInstance(failure));
+        verify(factory).createConnection();
+        verify(first.connection()).close();
+        verify(context, never()).tryReserveDelivery();
+        verify(first.consumer(), never()).receive(100);
+    }
+
+    @Test
+    void testForceCloseAfterInitialActivationFailurePreservesCause() throws Exception {
+        Client first = client(true);
+        ConnectionFactory factory = factory(first, client(true));
+        AqIncomingChannel channel = channel(factory, true, policy());
+        JMSException failure = mock(JMSException.class);
+        // The source has already received the provider failure when it checks for a recoverable linked exception.
+        when(failure.getLinkedException()).thenAnswer(_ -> {
+            channel.forceClose();
+            return null;
+        });
+        doThrow(failure).when(first.connection()).start();
+
+        IncomingConnectorContext context = context(reservation(mock(ConnectorDelivery.class)));
+        var result = assertThrows(MessagingException.class, () -> channel.run(context));
+        assertThat(result.getCause(), sameInstance(failure));
+        verify(factory).createConnection();
+    }
+
+    @Test
+    void testProviderCompletionExceptionFromInitialStartIsPreserved() throws Exception {
+        Client first = client(true);
+        ConnectionFactory factory = factory(first, client(true));
+        var failure = new CompletionException("provider start failed", new IllegalStateException());
+        doThrow(failure).when(first.connection()).start();
+        AqIncomingChannel channel = channel(factory, true, policy());
+
+        assertThat(assertThrows(CompletionException.class,
+                                () -> channel.run(context(reservation(mock(ConnectorDelivery.class))))),
+                   sameInstance(failure));
+        verify(factory).createConnection();
     }
 
     @Test

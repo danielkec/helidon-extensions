@@ -256,7 +256,7 @@ class AqTransformationTest {
                 AqIncomingConfig.builder().connector("aq").channelName("incoming").build());
         try (AqResourceManager manager = new AqResourceManager(runtime,
                 new AqResourceResolver(mock(ServiceRegistry.class)), true)) {
-            manager.open();
+            manager.activate(manager.open());
             assertThat(manager.awaitReady().session(), sameInstance(client.session()));
         }
         verify(client.connection()).close();

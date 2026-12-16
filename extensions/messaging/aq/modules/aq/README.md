@@ -461,20 +461,27 @@ outputs remain visible if another output fails.
 
 Shutdown drains active processing before releasing channel resources. A configured timeout bounds graceful
 cleanup; interrupted or abandoned deliveries remain unsettled.
-Draining cancels an idle dequeue independently of `receive-timeout`, while an already received message is allowed
-to finish processing and settlement before its session closes.
+Draining interrupts an idle dequeue independently of `receive-timeout`. If a dequeue in progress still returns
+a message, the channel finishes processing and settlement before closing its session. Force can cancel this work.
 
 ## Connection recovery
 
 Established channels reconnect automatically after recognized database or network connection failures. Recovery
 obtains a fresh connection from the same application-owned data source or connection factory and restores the AQ
 session, destination, selector, recipient or durable subscription. The data source and its pool remain open.
-Initial startup makes one connection attempt, bounded by `reconnect.connect-timeout`.
-An incoming channel starts its initial JMS connection after the graph is running. During recovery, starting
-delivery on a replacement connection is part of the same timed connection attempt. The consumer resumes receiving
-only after that start succeeds.
-If that attempt times out, graph startup throws `AqConnectionTimeoutException`, which applications can catch.
-This startup failure differs from an outgoing send's `reconnect.wait-timeout` failure, which reports a
+Initial startup makes one connection attempt, bounded by `reconnect.connect-timeout`. If preparing the resources
+times out, graph startup can throw `AqConnectionTimeoutException`. An incoming channel then waits for the graph
+to run before starting JMS delivery. The graph wait does not count toward the connection timeout. The initial
+JMS start has no separate timeout. Draining during activation interrupts the initializer and initiates
+connection close. A forced shutdown can release the source while provider cleanup continues. An external
+call to the incoming channel's `close()` waits for cleanup within its timeout. If that wait times out,
+a later `close()` can still observe the result. If cleanup completes with a failure after the source exits
+or after a forced shutdown request, AQ logs that result asynchronously. While cleanup remains blocked,
+callers can continue to see timeouts. If the provider throws an `Error` after activation is cancelled,
+the initializer also reports it to its uncaught exception handler without waiting for cleanup.
+During recovery, starting delivery on a replacement connection is part of the timed recovery attempt.
+The consumer resumes receiving only after that start succeeds.
+An outgoing send's `reconnect.wait-timeout` failure reports a
 `BatchDeliveryException` with its items not attempted.
 
 An outgoing connection failure fails the current send with its original per-message outcomes. The connector does
@@ -567,7 +574,7 @@ Direct credentials belong to the `connection` block and do not override shared r
 | `payload-type` | Common | `JMS`; alternatives are `ADT` and `XML` |
 | `transacted` | Common | `true`; use a channel-owned local transaction. With `false`, incoming settlement uses client acknowledgement and outgoing sends are individually visible |
 | `allow-object-messages` | Common | `false`; opt in to Java object serialization/deserialization only for trusted queues and classes |
-| `close-timeout` | Common | `PT10S`; graceful resource-cleanup wait, at least one millisecond |
+| `close-timeout` | Common | `PT10S`; at least one millisecond. Incoming `close()` shares one budget across delivery handoff, source exit, and provider cleanup. Expiry requests forced shutdown. Outgoing channels bound the send-lock and cleanup waits separately. |
 | `jndi.destination` | Common | Required nonblank lookup name within a configured `jndi` block |
 | `jndi.env-properties` | Common | Empty map; naming-provider defaults still apply. Keys must be nonblank and values non-null; values are omitted from configuration string representations |
 | `reconnect.enabled` | Common | `true`; recover established channels after recognized connection failures. Initial startup still makes one attempt |

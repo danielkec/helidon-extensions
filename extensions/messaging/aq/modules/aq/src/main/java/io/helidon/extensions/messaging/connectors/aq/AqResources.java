@@ -19,9 +19,11 @@ package io.helidon.extensions.messaging.connectors.aq;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
 import javax.jms.Connection;
@@ -50,6 +52,9 @@ final class AqResources implements AutoCloseable {
 
     private Connection connection;
     private Thread initializer;
+    private Condition activation;
+    private boolean permitted;
+    private Throwable activationFailure;
     private boolean started;
     private boolean closed;
     private boolean initializationFinished;
@@ -65,11 +70,11 @@ final class AqResources implements AutoCloseable {
     }
 
     void open(boolean incoming) {
-        open(incoming, false);
+        open(incoming, incoming ? lock.newCondition() : null);
     }
 
     void openReplacement(boolean incoming) {
-        open(incoming, incoming);
+        open(incoming, null);
     }
 
     Session session() {
@@ -84,46 +89,41 @@ final class AqResources implements AutoCloseable {
         return Objects.requireNonNull(producer, "AQ producer is not ready");
     }
 
-    void beginReceiving() throws JMSException {
-        Connection current;
+    boolean activate() throws InterruptedException {
         lock.lock();
         try {
-            if (closed) {
-                throw new MessagingException("AQ channel has been closed");
+            permitted = true;
+            activation.signalAll();
+            while (!initializationFinished && !closed) {
+                try {
+                    activation.await();
+                } catch (InterruptedException e) {
+                    if (activationFailure == null) {
+                        // The activation waiter has left, even if cancellation has not reached the worker yet.
+                        activationFailure = e;
+                        throw e;
+                    }
+                    Thread.currentThread().interrupt();
+                    throw startupFailure(activationFailure);
+                }
             }
-            current = connection;
+            if (activationFailure != null) {
+                throw startupFailure(activationFailure);
+            }
+            return !closed;
         } finally {
             lock.unlock();
         }
-        Objects.requireNonNull(current, "AQ connection is not ready").start();
     }
 
     void forceClose() {
-        Connection closing;
-        Thread starting;
-        lock.lock();
-        try {
-            closed = true;
-            closing = connection;
-            connection = null;
-            if (closing != null) {
-                closingConnections++;
-            }
-            starting = initializer;
-            if (!started) {
-                initializationFinished = true;
-            }
-            ready.completeExceptionally(new MessagingException("AQ channel closed during startup"));
-            completeTermination();
-        } finally {
-            lock.unlock();
-        }
-        if (starting != null && starting != Thread.currentThread()) {
-            starting.interrupt();
-        }
-        if (closing != null) {
-            closeConnection(closing);
-        }
+        requestClose(true);
+    }
+
+    CompletionStage<Throwable> closeAsync() {
+        requestClose(false);
+        // Preserve the provider's throwable verbatim, including a CompletionException with no cause.
+        return terminated.handle((_, failure) -> failure);
     }
 
     void awaitCleanup() {
@@ -158,16 +158,51 @@ final class AqResources implements AutoCloseable {
         }
     }
 
-    private void open(boolean incoming, boolean startReceiving) {
+    private void requestClose(boolean force) {
+        Connection closing;
+        Thread starting;
+        lock.lock();
+        try {
+            if (closed && !force) {
+                return;
+            }
+            closed = true;
+            closing = connection;
+            connection = null;
+            if (closing != null) {
+                closingConnections++;
+            }
+            starting = initializationFinished ? null : initializer;
+            if (!started) {
+                initializationFinished = true;
+            }
+            ready.completeExceptionally(new MessagingException("AQ channel closed during startup"));
+            if (activation != null) {
+                activation.signalAll();
+            }
+            completeTermination();
+        } finally {
+            lock.unlock();
+        }
+        if (starting != null && starting != Thread.currentThread()) {
+            starting.interrupt();
+        }
+        if (closing != null) {
+            closeConnection(closing);
+        }
+    }
+
+    private void open(boolean incoming, Condition activation) {
         lock.lock();
         try {
             if (closed || started) {
                 throw new IllegalStateException("AQ channel cannot be started more than once or after closing");
             }
             started = true;
+            this.activation = activation;
             initializer = Thread.ofVirtual()
                     .name("aq-start-" + config.channelName())
-                    .unstarted(() -> initialize(incoming, startReceiving));
+                    .unstarted(() -> initialize(incoming));
             initializer.start();
         } finally {
             lock.unlock();
@@ -175,7 +210,7 @@ final class AqResources implements AutoCloseable {
         awaitReady();
     }
 
-    private void initialize(boolean incoming, boolean startReceiving) {
+    private void initialize(boolean incoming) {
         try {
             ConnectionFactory factory = resolver.resolve(config);
             if (isClosed()) {
@@ -213,9 +248,21 @@ final class AqResources implements AutoCloseable {
                     return;
                 }
                 consumer = createdConsumer;
-                if (startReceiving) {
-                    beginReceiving();
+                if (activation != null) {
+                    ready.complete(null);
+                    lock.lock();
+                    try {
+                        while (!closed && !permitted) {
+                            activation.await();
+                        }
+                    } finally {
+                        lock.unlock();
+                    }
                 }
+                if (isClosed()) {
+                    return;
+                }
+                created.start();
             } else {
                 MessageProducer createdProducer = createdSession instanceof AQjmsSession aq
                         && config.destinationType() == AqDestinationType.TOPIC
@@ -237,12 +284,33 @@ final class AqResources implements AutoCloseable {
             }
             ready.complete(null);
         } catch (Throwable failure) {
+            boolean activationCancelled;
+            lock.lock();
+            try {
+                activationCancelled = activation != null && (closed || activationFailure != null);
+                if (failure instanceof Error && (closed || activation != null)) {
+                    // The source can leave its wait before cancellation reaches this generation.
+                    recordCloseFailure(failure);
+                }
+                if (activation != null && !activationCancelled) {
+                    activationFailure = failure;
+                }
+            } finally {
+                lock.unlock();
+            }
             ready.completeExceptionally(failure);
             forceClose();
+            if (activationCancelled && failure instanceof Error error) {
+                // Notify the worker's uncaught exception handler even if the provider never finishes closing.
+                throw error;
+            }
         } finally {
             lock.lock();
             try {
                 initializationFinished = true;
+                if (activation != null) {
+                    activation.signalAll();
+                }
                 completeTermination();
             } finally {
                 lock.unlock();
@@ -344,14 +412,18 @@ final class AqResources implements AutoCloseable {
             forceClose();
             throw new AqConnectionTimeoutException("Timed out connecting AQ channel " + config.channelName(), e);
         } catch (ExecutionException e) {
-            if (e.getCause() instanceof RuntimeException failure) {
-                throw failure;
-            }
-            if (e.getCause() instanceof Error failure) {
-                throw failure;
-            }
-            throw new MessagingException("Cannot start AQ channel " + config.channelName(), e.getCause());
+            throw startupFailure(e.getCause());
         }
+    }
+
+    private RuntimeException startupFailure(Throwable cause) {
+        if (cause instanceof RuntimeException failure) {
+            return failure;
+        }
+        if (cause instanceof Error failure) {
+            throw failure;
+        }
+        return new MessagingException("Cannot start AQ channel " + config.channelName(), cause);
     }
 
     private void closeConnection(Connection closing) {
