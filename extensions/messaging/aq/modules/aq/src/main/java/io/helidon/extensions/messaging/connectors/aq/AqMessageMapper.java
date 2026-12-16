@@ -70,18 +70,14 @@ final class AqMessageMapper {
             }
             AqValues.ObjectSnapshot serialized = message instanceof ObjectMessage && config.payloadConverter().isEmpty()
                     ? AqValues.serialize((Serializable) body) : null;
-            return AqIncomingMessage.incoming(body, serialized, readProperties(message), message, true);
+            return AqIncomingMessage.incoming(body, serialized, message, AqMessageMetadata.ReadMode.STRICT);
         } catch (JMSException | SQLException e) {
             throw new AqMappingException("Cannot snapshot incoming AQ message", e);
         }
     }
 
     static AqMessage<?> metadataOnly(javax.jms.Message message) {
-        try {
-            return AqIncomingMessage.incoming(null, null, readProperties(message), message, false);
-        } catch (JMSException | RuntimeException _) {
-            return AqIncomingMessage.unavailable(message);
-        }
+        return AqIncomingMessage.incoming(null, null, message, AqMessageMetadata.ReadMode.BEST_EFFORT);
     }
 
     static javax.jms.Message toNative(Session session, Message<?> message, AqRuntimeConfig config) {
@@ -321,22 +317,6 @@ final class AqMessageMapper {
             throw new MessagingException("AQ object payloads require a JMS-compatible destination and Serializable entity");
         }
         return session.createObjectMessage(serializable);
-    }
-
-    private static Map<String, Object> readProperties(javax.jms.Message message) throws JMSException {
-        Map<String, Object> result = new LinkedHashMap<>();
-        Enumeration<?> names = message.getPropertyNames();
-        while (names.hasMoreElements()) {
-            String name = String.valueOf(names.nextElement());
-            if (name.startsWith("JMS") && !name.equals("JMSXGroupID") && !name.equals("JMSXGroupSeq")) {
-                continue;
-            }
-            Object value = message.getObjectProperty(name);
-            if (value != null) {
-                result.put(name, AqValues.property(name, value));
-            }
-        }
-        return result;
     }
 
     private static Map<String, Object> portableProperties(Message<?> message) {

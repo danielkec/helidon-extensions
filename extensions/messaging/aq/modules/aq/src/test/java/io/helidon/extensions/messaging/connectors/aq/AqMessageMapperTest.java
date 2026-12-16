@@ -51,6 +51,7 @@ import oracle.jdbc.OracleData;
 import oracle.jdbc.OracleDataFactory;
 import oracle.jms.AQjmsAdtMessage;
 import oracle.jms.AQjmsAgent;
+import oracle.jms.AQjmsDestination;
 import oracle.jms.AQjmsObjectMessage;
 import oracle.jms.AQjmsSession;
 import oracle.jms.AdtMessage;
@@ -315,6 +316,11 @@ class AqMessageMapperTest {
         when(incoming.getPropertyNames()).thenThrow(new JMSException("property decoding failed"));
         when(incoming.getJMSMessageID()).thenThrow(new JMSException("ID unavailable"));
         when(incoming.getJMSCorrelationID()).thenReturn("failed-order");
+        when(incoming.getJMSTimestamp()).thenThrow(new JMSException("timestamp unavailable"));
+        when(incoming.getJMSExpiration()).thenThrow(new JMSException("expiration unavailable"));
+        when(incoming.getJMSPriority()).thenThrow(new JMSException("priority unavailable"));
+        when(incoming.getJMSDeliveryMode()).thenThrow(new JMSException("delivery mode unavailable"));
+        when(incoming.getJMSRedelivered()).thenThrow(new JMSException("redelivery flag unavailable"));
         assertThrows(MessagingException.class,
                      () -> AqMessageMapper.fromNative(incoming, config(AqPayloadType.JMS, false)));
         AqMessage<?> rejected = AqMessageMapper.metadataOnly(incoming);
@@ -338,6 +344,52 @@ class AqMessageMapperTest {
         when(session.createMessage()).thenReturn(forwarded);
         assertThat(AqMessageMapper.toNative(session, rejected, config(AqPayloadType.JMS, false)), sameInstance(forwarded));
         verify(session).createMessage();
+    }
+
+    @Test
+    void failureEnvelopeRetainsReadableMetadata() throws Exception {
+        TextMessage incoming = mock(TextMessage.class);
+        when(incoming.getPropertyNames()).thenReturn(Collections.enumeration(
+                List.of("attempt", "region", "trace-id", "confirmed")));
+        when(incoming.getObjectProperty("attempt")).thenReturn((short) 2);
+        when(incoming.getObjectProperty("region")).thenThrow(new JMSException("region unavailable"));
+        when(incoming.getObjectProperty("trace-id")).thenReturn("order-42");
+        when(incoming.getObjectProperty("confirmed")).thenReturn(false);
+        when(incoming.getJMSMessageID()).thenReturn("ID:order-42");
+        when(incoming.getJMSTimestamp()).thenThrow(new JMSException("timestamp unavailable"));
+        when(incoming.getJMSExpiration()).thenReturn(0L);
+        when(incoming.getJMSRedelivered()).thenReturn(false);
+
+        AqMessage<?> rejected = AqMessageMapper.metadataOnly(incoming);
+
+        assertThat(rejected.properties(), is(Map.of("attempt", (short) 2, "confirmed", false)));
+        assertThat(rejected.headerValue("attempt").orElseThrow(), is(MessageHeaderValue.IntegerValue.create(2)));
+        assertThat(rejected.headerValue("confirmed").orElseThrow(), is(MessageHeaderValue.BooleanValue.create(false)));
+        assertThat(rejected.messageId().orElseThrow(), is("ID:order-42"));
+        assertThat(rejected.timestamp().isEmpty(), is(true));
+        assertThat(rejected.expiration().orElseThrow(), is(0L));
+        assertThat(rejected.redelivered().orElseThrow(), is(false));
+        assertThat(rejected.bodyAvailable(), is(false));
+        assertThrows(MessagingException.class, rejected::entity);
+    }
+
+    @Test
+    void failureEnvelopeOmitsIncompleteReplyToAndKeepsIndependentFields() throws Exception {
+        AQjmsDestination destination = mock(AQjmsDestination.class);
+        when(destination.getCompleteName()).thenReturn("APP.REPLIES");
+        when(destination.getQueueName()).thenThrow(new IllegalStateException("unknown destination kind"));
+        TextMessage incoming = mock(TextMessage.class);
+        when(incoming.getPropertyNames()).thenThrow(new JMSException("unavailable names"));
+        when(incoming.getObjectProperty("JMSXAppID")).thenReturn("orders");
+        when(incoming.getJMSReplyTo()).thenReturn(destination);
+        when(incoming.getJMSPriority()).thenReturn(4);
+
+        AqMessage<?> rejected = AqMessageMapper.metadataOnly(incoming);
+
+        assertThat(rejected.replyTo().isEmpty(), is(true));
+        assertThat(rejected.replyToAgent().isEmpty(), is(true));
+        assertThat(rejected.localMetadata().text(AqMessage.RECEIVED_APPLICATION_ID_METADATA).orElseThrow(), is("orders"));
+        assertThat(rejected.priority().orElseThrow(), is(4));
     }
 
     @Test

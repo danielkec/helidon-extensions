@@ -51,9 +51,7 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
     private final Optional<String> messageId;
     private final Optional<String> correlationId;
     private final Optional<String> type;
-    private final Optional<String> replyTo;
-    private final Optional<AqRecipient> replyToAgent;
-    private final AqDestinationType replyToType;
+    private final ReplyTo replyTo;
     private final OptionalLong timestamp;
     private final OptionalLong expiration;
     private final OptionalInt priority;
@@ -62,71 +60,41 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
     private final OptionalInt attempts;
     private final Optional<AqRecipient> sender;
 
-    private AqIncomingMessage(Message message) {
-        entity = null;
-        serializedEntity = null;
-        bodyAvailable = false;
-        properties = Map.of();
-        headers = MessageHeaders.empty();
-        localMetadata = MessageMetadata.empty();
-        messageId = identifier(message::getJMSMessageID);
-        correlationId = identifier(message::getJMSCorrelationID);
-        type = Optional.empty();
-        replyTo = Optional.empty();
-        replyToAgent = Optional.empty();
-        replyToType = AqDestinationType.QUEUE;
-        timestamp = OptionalLong.empty();
-        expiration = OptionalLong.empty();
-        priority = OptionalInt.empty();
-        deliveryMode = OptionalInt.empty();
-        redelivered = Optional.empty();
-        attempts = OptionalInt.empty();
-        sender = Optional.empty();
-    }
-
-    private AqIncomingMessage(Object entity, AqValues.ObjectSnapshot serializedEntity, Map<String, Object> properties,
-                              Message message, boolean bodyAvailable) throws JMSException {
+    private AqIncomingMessage(Object entity, AqValues.ObjectSnapshot serializedEntity,
+                              Message message, AqMessageMetadata.ReadMode mode) {
         Objects.requireNonNull(message);
+        this.properties = mode.properties(message);
         this.entity = entity == null || serializedEntity != null ? null : AqValues.body(entity);
         this.serializedEntity = serializedEntity;
-        this.bodyAvailable = bodyAvailable;
-        this.properties = AqValues.properties(properties);
+        this.bodyAvailable = mode == AqMessageMetadata.ReadMode.STRICT;
         this.headers = AqValues.headers(this.properties);
-        this.localMetadata = AqMessageMetadata.snapshot(message);
-        this.messageId = Optional.ofNullable(message.getJMSMessageID());
-        this.correlationId = Optional.ofNullable(message.getJMSCorrelationID());
-        this.type = message instanceof AdtMessage ? Optional.empty() : Optional.ofNullable(message.getJMSType());
-        Destination destination = message instanceof AdtMessage ? null : message.getJMSReplyTo();
-        if (destination instanceof AQjmsDestination aq) {
-            // Oracle destinations implement both Queue and Topic; only the matching name accessor returns a value.
-            this.replyTo = Optional.of(aq.getCompleteName());
-            this.replyToType = aq.getQueueName() == null ? AqDestinationType.TOPIC : AqDestinationType.QUEUE;
+        this.localMetadata = mode.snapshot(message);
+        this.messageId = Optional.ofNullable(mode.read(message, Message::getJMSMessageID, null));
+        this.correlationId = Optional.ofNullable(mode.read(message, Message::getJMSCorrelationID, null));
+        if (message instanceof AdtMessage) {
+            this.type = Optional.empty();
+            this.replyTo = ReplyTo.NONE;
         } else {
-            this.replyTo = destinationName(destination);
-            this.replyToType = destination instanceof Topic ? AqDestinationType.TOPIC : AqDestinationType.QUEUE;
+            this.type = Optional.ofNullable(mode.read(message, Message::getJMSType, null));
+            this.replyTo = mode.read(message, m -> replyTo(m.getJMSReplyTo()), ReplyTo.NONE);
         }
-        this.replyToAgent = destination instanceof AQjmsAgent agent ? sender(agent) : Optional.empty();
-        this.timestamp = OptionalLong.of(message.getJMSTimestamp());
-        this.expiration = OptionalLong.of(message.getJMSExpiration());
-        this.priority = OptionalInt.of(message.getJMSPriority());
-        this.deliveryMode = OptionalInt.of(message.getJMSDeliveryMode());
-        this.redelivered = Optional.of(message.getJMSRedelivered());
+        this.timestamp = mode.read(message, m -> OptionalLong.of(m.getJMSTimestamp()), OptionalLong.empty());
+        this.expiration = mode.read(message, m -> OptionalLong.of(m.getJMSExpiration()), OptionalLong.empty());
+        this.priority = mode.read(message, m -> OptionalInt.of(m.getJMSPriority()), OptionalInt.empty());
+        this.deliveryMode = mode.read(message, m -> OptionalInt.of(m.getJMSDeliveryMode()), OptionalInt.empty());
+        this.redelivered = mode.read(message, m -> Optional.of(m.getJMSRedelivered()), Optional.empty());
         if (message instanceof AQjmsMessage aq) {
-            this.attempts = OptionalInt.of(aq.getAttempts());
-            this.sender = sender(aq.getSenderID());
+            this.attempts = mode.read(aq, m -> OptionalInt.of(m.getAttempts()), OptionalInt.empty());
+            this.sender = mode.read(aq, m -> sender(m.getSenderID()), Optional.empty());
         } else {
             this.attempts = OptionalInt.empty();
             this.sender = Optional.empty();
         }
     }
 
-    static AqIncomingMessage<?> incoming(Object entity, AqValues.ObjectSnapshot serialized, Map<String, Object> properties,
-                                         Message message, boolean bodyAvailable) throws JMSException {
-        return new AqIncomingMessage<>(entity, serialized, properties, message, bodyAvailable);
-    }
-
-    static AqIncomingMessage<?> unavailable(Message message) {
-        return new AqIncomingMessage<>(message);
+    static AqIncomingMessage<?> incoming(Object entity, AqValues.ObjectSnapshot serialized,
+                                         Message message, AqMessageMetadata.ReadMode mode) {
+        return new AqIncomingMessage<>(entity, serialized, message, mode);
     }
 
     @Override
@@ -170,17 +138,17 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
 
     @Override
     public Optional<String> replyTo() {
-        return replyTo;
+        return replyTo.name();
     }
 
     @Override
     public Optional<AqRecipient> replyToAgent() {
-        return replyToAgent;
+        return replyTo.agent();
     }
 
     @Override
     public AqDestinationType replyToType() {
-        return replyToType;
+        return replyTo.type();
     }
 
     @Override
@@ -234,23 +202,24 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
         return serializedEntity != null;
     }
 
-    private static Optional<String> identifier(Identifier getter) {
-        try {
-            return Optional.ofNullable(getter.get());
-        } catch (JMSException | RuntimeException _) {
-            return Optional.empty();
+    private static ReplyTo replyTo(Destination destination) throws JMSException {
+        if (destination == null) {
+            return ReplyTo.NONE;
         }
-    }
-
-    private static Optional<String> destinationName(Destination destination) throws JMSException {
+        if (destination instanceof AQjmsDestination aq) {
+            // Oracle destinations implement both Queue and Topic; only the matching name accessor returns a value.
+            var name = Optional.of(aq.getCompleteName());
+            var type = aq.getQueueName() == null ? AqDestinationType.TOPIC : AqDestinationType.QUEUE;
+            return new ReplyTo(name, type, Optional.empty());
+        }
         if (destination instanceof Queue queue) {
-            return Optional.of(queue.getQueueName());
+            return new ReplyTo(Optional.of(queue.getQueueName()), AqDestinationType.QUEUE, Optional.empty());
         }
         if (destination instanceof Topic topic) {
-            return Optional.of(topic.getTopicName());
+            return new ReplyTo(Optional.of(topic.getTopicName()), AqDestinationType.TOPIC, Optional.empty());
         }
-        if (destination == null || destination instanceof AQjmsAgent) {
-            return Optional.empty();
+        if (destination instanceof AQjmsAgent agent) {
+            return new ReplyTo(Optional.empty(), AqDestinationType.QUEUE, sender(agent));
         }
         throw new MessagingException("Unsupported AQ reply-to destination");
     }
@@ -276,8 +245,7 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
         }
     }
 
-    @FunctionalInterface
-    private interface Identifier {
-        String get() throws JMSException;
+    private record ReplyTo(Optional<String> name, AqDestinationType type, Optional<AqRecipient> agent) {
+        private static final ReplyTo NONE = new ReplyTo(Optional.empty(), AqDestinationType.QUEUE, Optional.empty());
     }
 }

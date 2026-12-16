@@ -16,6 +16,10 @@
 
 package io.helidon.extensions.messaging.connectors.aq;
 
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 
 import javax.jms.JMSException;
@@ -48,20 +52,6 @@ final class AqMessageMetadata {
         return new Outgoing(delay, applicationId, exceptionQueue);
     }
 
-    static MessageMetadata snapshot(javax.jms.Message message) throws JMSException {
-        MessageMetadata.Builder result = MessageMetadata.builder();
-        if (!(message instanceof AdtMessage)) {
-            textSnapshot(result, message, "JMSXAppID", AqMessage.RECEIVED_APPLICATION_ID_METADATA);
-            textSnapshot(result, message, "JMSXUserID", AqMessage.RECEIVED_USER_ID_METADATA);
-        }
-        textSnapshot(result, message, "JMS_OracleExcpQ", AqMessage.RECEIVED_EXCEPTION_QUEUE_METADATA);
-        textSnapshot(result, message, "JMS_OracleOriginalMessageID", AqMessage.RECEIVED_ORIGINAL_MESSAGE_ID_METADATA);
-        integerSnapshot(result, message, "JMSXState", AqMessage.RECEIVED_STATE_METADATA);
-        integerSnapshot(result, message, "JMSXRcvTimestamp", AqMessage.RECEIVED_TIMESTAMP_METADATA);
-        integerSnapshot(result, message, "JMS_OracleDelay", AqMessage.RECEIVED_DELIVERY_DELAY_METADATA);
-        return result.build();
-    }
-
     private static int deliveryDelay(MessageMetadata metadata) {
         var value = metadata.value(AqMessage.DELIVERY_DELAY_METADATA);
         if (value.isEmpty()) {
@@ -92,29 +82,88 @@ final class AqMessageMetadata {
         return Optional.of(text.value());
     }
 
-    private static void textSnapshot(MessageMetadata.Builder target, javax.jms.Message message,
-                                     String property, String name) throws JMSException {
-        Object value = message.getObjectProperty(property);
-        if (value == null) {
-            return;
-        }
-        if (!(value instanceof String text)) {
-            throw new MessagingException("AQ provider property " + property + " must be text");
-        }
-        target.set(name, text);
+    @FunctionalInterface
+    interface Getter<S, T> {
+        T get(S source) throws JMSException;
     }
 
-    private static void integerSnapshot(MessageMetadata.Builder target, javax.jms.Message message,
-                                        String property, String name) throws JMSException {
-        Object value = message.getObjectProperty(property);
-        if (value == null) {
-            return;
+    // Only the failure envelope may omit unreadable fields. Normal mapping must still signal connection failures.
+    enum ReadMode {
+        STRICT, BEST_EFFORT;
+
+        MessageMetadata snapshot(javax.jms.Message message) {
+            MessageMetadata.Builder result = MessageMetadata.builder();
+            Getter<String, Object> property = message::getObjectProperty;
+            if (!(message instanceof AdtMessage)) {
+                textSnapshot(result, property, "JMSXAppID", AqMessage.RECEIVED_APPLICATION_ID_METADATA);
+                textSnapshot(result, property, "JMSXUserID", AqMessage.RECEIVED_USER_ID_METADATA);
+            }
+            textSnapshot(result, property, "JMS_OracleExcpQ", AqMessage.RECEIVED_EXCEPTION_QUEUE_METADATA);
+            textSnapshot(result, property, "JMS_OracleOriginalMessageID",
+                         AqMessage.RECEIVED_ORIGINAL_MESSAGE_ID_METADATA);
+            integerSnapshot(result, property, "JMSXState", AqMessage.RECEIVED_STATE_METADATA);
+            integerSnapshot(result, property, "JMSXRcvTimestamp", AqMessage.RECEIVED_TIMESTAMP_METADATA);
+            integerSnapshot(result, property, "JMS_OracleDelay", AqMessage.RECEIVED_DELIVERY_DELAY_METADATA);
+            return result.build();
         }
-        // Oracle returns Long for JMS delay and Integer for ADT delay.
-        if (!(value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long)) {
-            throw new MessagingException("AQ provider property " + property + " must be an integer");
+
+        Map<String, Object> properties(javax.jms.Message message) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            Enumeration<?> names = read(message, javax.jms.Message::getPropertyNames, Collections.emptyEnumeration());
+            Getter<String, Object> property = name -> {
+                Object value = message.getObjectProperty(name);
+                return value == null ? null : AqValues.property(name, value);
+            };
+            while (true) {
+                String name = read(names, e -> e.hasMoreElements() ? String.valueOf(e.nextElement()) : null, null);
+                if (name == null) {
+                    return Collections.unmodifiableMap(result);
+                }
+                if (name.startsWith("JMS") && !name.equals("JMSXGroupID") && !name.equals("JMSXGroupSeq")) {
+                    continue;
+                }
+                Object value = read(name, property, null);
+                if (value != null) {
+                    result.put(name, value);
+                }
+            }
         }
-        target.set(name, MessageHeaderValue.IntegerValue.create(((Number) value).longValue()));
+
+        <S, T> T read(S source, Getter<S, T> getter, T fallback) {
+            try {
+                return getter.get(source);
+            } catch (JMSException e) {
+                if (this == STRICT) {
+                    throw new AqMappingException("Cannot snapshot incoming AQ message", e);
+                }
+            } catch (RuntimeException e) {
+                if (this == STRICT) {
+                    throw e;
+                }
+            }
+            return fallback;
+        }
+
+        private void textSnapshot(MessageMetadata.Builder target, Getter<String, Object> getter,
+                                  String property, String name) {
+            Object value = read(property, getter, null);
+            if (value instanceof String text) {
+                target.set(name, text);
+            } else if (value != null && this == STRICT) {
+                throw new MessagingException("AQ provider property " + property + " must be text");
+            }
+        }
+
+        private void integerSnapshot(MessageMetadata.Builder target, Getter<String, Object> getter,
+                                     String property, String name) {
+            Object value = read(property, getter, null);
+            // Oracle returns Long for JMS delay and Integer for ADT delay.
+            if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
+                target.set(name, MessageHeaderValue.IntegerValue.create(((Number) value).longValue()));
+            } else if (value != null && this == STRICT) {
+                throw new MessagingException("AQ provider property " + property + " must be an integer");
+            }
+        }
     }
 
     record Outgoing(int deliveryDelay, Optional<String> applicationId, Optional<String> exceptionQueue) {

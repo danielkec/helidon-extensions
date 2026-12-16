@@ -241,6 +241,26 @@ class AqOracleMetadataTest {
     }
 
     @Test
+    void failureEnvelopeKeepsObservationsAroundUnreadableProperties() throws Exception {
+        TextMessage incoming = nativeText(Map.of("JMSXAppID", "order-app",
+                                                "JMSXState", "invalid",
+                                                "JMS_OracleDelay", 12L));
+        when(incoming.getJMSMessageID()).thenReturn("ID:order");
+        when(incoming.getObjectProperty("JMS_OracleOriginalMessageID")).thenThrow(new JMSException("unreadable"));
+        when(incoming.getObjectProperty("JMSXRcvTimestamp")).thenThrow(new IllegalStateException("unavailable"));
+
+        AqMessage<?> rejected = AqMessageMapper.metadataOnly(incoming);
+
+        assertThat(rejected.messageId().orElseThrow(), is("ID:order"));
+        assertThat(rejected.localMetadata().text(AqMessage.RECEIVED_APPLICATION_ID_METADATA).orElseThrow(),
+                   is("order-app"));
+        assertThat(rejected.localMetadata().value(AqMessage.RECEIVED_DELIVERY_DELAY_METADATA).orElseThrow(),
+                   is(MessageHeaderValue.IntegerValue.create(12)));
+        assertThat(rejected.localMetadata().size(), is(2));
+        verify(incoming, never()).getText();
+    }
+
+    @Test
     void adtSnapshotsSkipUnsupportedIdentityPropertiesAndAcceptIntegerDelay() throws Exception {
         AQjmsAdtMessage incoming = mock(AQjmsAdtMessage.class);
         when(incoming.getPropertyNames()).thenReturn(Collections.emptyEnumeration());
