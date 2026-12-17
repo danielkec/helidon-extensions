@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -1034,7 +1035,20 @@ class PulsarIncomingChannelTest {
     void forceCloseDuringAcknowledgmentAbandonsBatchWithoutAnotherReceive() throws Exception {
         TestContext context = new TestContext(false);
         FakeSource source = batchSource(context, "first", "second");
-        CompletableFuture<Void> ack = new CompletableFuture<>();
+        CountDownLatch waitEntered = new CountDownLatch(1);
+        AtomicBoolean waitInterrupted = new AtomicBoolean();
+        CompletableFuture<Void> ack = new CompletableFuture<>() {
+            @Override
+            public Void get(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException {
+                waitEntered.countDown();
+                try {
+                    return super.get(timeout, unit);
+                } catch (InterruptedException e) {
+                    waitInterrupted.set(true);
+                    throw e;
+                }
+            }
+        };
         source.ackResults.put(source.batch.get(0), ack);
         source.ackResults.put(source.batch.get(1), ack);
         IncomingChannel connector = new PulsarIncomingChannel(_ -> source.client())
@@ -1044,8 +1058,12 @@ class PulsarIncomingChannelTest {
 
         try {
             assertThat(source.acknowledged.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), is(true));
+            assertThat("source entered the acknowledgment wait",
+                       waitEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS),
+                       is(true));
             connector.forceClose();
             owner.join(WAIT.toMillis());
+            assertThat("force-close interrupted the acknowledgment wait", waitInterrupted.get(), is(true));
             assertThat(owner.isAlive(), is(false));
             assertThat(failure.get(), nullValue());
             assertThat(ack.isDone(), is(false));
