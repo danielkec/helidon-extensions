@@ -52,6 +52,12 @@ final class AqValues {
     private AqValues() {
     }
 
+    static void requireLength(long length, int limit, String setting) {
+        if (length < 0 || length > limit) {
+            throw new MessagingException("AQ payload length " + length + " exceeds " + setting + " " + limit);
+        }
+    }
+
     static Object sqlValue(Object value) {
         Objects.requireNonNull(value, "SQL attribute; use AqAdt.NullValue.INSTANCE for SQL NULL");
         if (value instanceof byte[] bytes) {

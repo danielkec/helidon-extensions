@@ -18,19 +18,10 @@ package io.helidon.extensions.messaging.connectors.aq;
 
 import java.io.Serializable;
 import java.nio.ByteBuffer;
-import java.sql.Array;
-import java.sql.Blob;
-import java.sql.Clob;
-import java.sql.Connection;
-import java.sql.NClob;
 import java.sql.SQLException;
-import java.sql.SQLXML;
-import java.sql.Struct;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -47,14 +38,8 @@ import io.helidon.messaging.MessageHeader;
 import io.helidon.messaging.MessageHeaderValue;
 import io.helidon.messaging.MessagingException;
 
-import oracle.jdbc.OracleArray;
-import oracle.jdbc.OracleConnection;
-import oracle.jdbc.OracleData;
-import oracle.jdbc.OracleDataFactory;
 import oracle.jms.AQjmsAgent;
-import oracle.jms.AQjmsSession;
 import oracle.jms.AdtMessage;
-import oracle.sql.ORAData;
 import oracle.xdb.XMLType;
 
 final class AqMessageMapper {
@@ -149,62 +134,26 @@ final class AqMessageMapper {
         return switch (config.payloadType()) {
             case JMS -> null;
             case XML -> XMLType.getORADataFactory();
-            case ADT -> (OracleDataFactory) (value, _) -> {
-                try {
-                    Object detached = detach(value, config.maxBodyBytes(), config.maxLobCharacters());
-                    if (!(detached instanceof AqAdt adt) || adt.kind() != AqAdt.Kind.STRUCT) {
-                        throw new SQLException("AQ ADT payload must be an Oracle SQL object");
-                    }
-                    return new AdtData(adt);
-                } catch (SQLException | RuntimeException failure) {
-                    // Let dequeue finish so the connector can apply the configured message failure policy.
-                    return new FailedAdtData(failure);
-                }
-            };
+            case ADT -> AqSqlMapper.adtFactory(config.maxBodyBytes(), config.maxLobCharacters());
         };
     }
 
     static void releaseNative(javax.jms.Message message) {
-        if (!(message instanceof AdtMessage adt)) {
-            return;
-        }
-        try {
-            Object payload = adt.getAdtPayload();
-            if (payload instanceof XMLType xml) {
-                xml.close();
-            } else if (payload instanceof AdtData data) {
-                data.release();
-            }
-        } catch (JMSException | SQLException e) {
-            throw new MessagingException("Cannot release AQ payload resources", e);
+        if (message instanceof AdtMessage adt) {
+            AqSqlMapper.release(adt);
         }
     }
 
     private static Object readBody(javax.jms.Message message, AqRuntimeConfig config) throws JMSException, SQLException {
         if (message instanceof AdtMessage adt) {
-            Object payload = adt.getAdtPayload();
-            if (payload instanceof XMLType xml) {
-                try {
-                    return AqXml.create(xml.getStringVal());
-                } finally {
-                    xml.close();
-                }
-            }
-            if (payload instanceof AdtData data) {
-                return data.payload;
-            }
-            if (payload instanceof FailedAdtData data) {
-                throw new AqMappingException("Cannot snapshot incoming AQ ADT payload", data.failure);
-            }
-            throw new MessagingException("Unsupported AQ ADT factory result: "
-                                                 + (payload == null ? "null" : payload.getClass().getName()));
+            return AqSqlMapper.read(adt);
         }
         if (message instanceof TextMessage text) {
             return Objects.requireNonNull(text.getText(), "AQ text body");
         }
         if (message instanceof BytesMessage bytes) {
             long length = bytes.getBodyLength();
-            requireLength(length, config.maxBodyBytes(), "max-body-bytes");
+            AqValues.requireLength(length, config.maxBodyBytes(), "max-body-bytes");
             byte[] result = new byte[(int) length];
             byte[] chunk = new byte[Math.min(8192, result.length)];
             int offset = 0;
@@ -248,30 +197,10 @@ final class AqMessageMapper {
             return session.createMessage();
         }
         if (config.payloadType() == AqPayloadType.ADT) {
-            if (!(entity instanceof AqAdt adt) || adt.kind() != AqAdt.Kind.STRUCT) {
-                throw new MessagingException("AQ ADT payloads require an AqAdt SQL object");
-            }
-            AdtData data = new AdtData(adt);
-            try {
-                return aqSession(session).createORAMessage(data);
-            } catch (JMSException | RuntimeException | Error failure) {
-                data.releaseAfterFailure(failure);
-                throw failure;
-            }
+            return AqSqlMapper.createAdt(session, entity);
         }
         if (config.payloadType() == AqPayloadType.XML) {
-            String text = entity instanceof AqXml xml ? xml.text() : entity instanceof String string ? string : null;
-            if (text == null) {
-                throw new MessagingException("AQ XML payloads require AqXml or String");
-            }
-            AQjmsSession aq = aqSession(session);
-            XMLType xml = XMLType.createXML(aq.getDBConnection(), text);
-            try {
-                return aq.createORAMessage((ORAData) xml);
-            } catch (JMSException | RuntimeException e) {
-                xml.close();
-                throw e;
-            }
+            return AqSqlMapper.createXml(session, entity);
         }
         if (entity instanceof String text) {
             return session.createTextMessage(text);
@@ -379,113 +308,6 @@ final class AqMessageMapper {
         }
     }
 
-    private static Object detach(Object value, int maxBodyBytes, int maxLobCharacters) throws SQLException {
-        if (value == null) {
-            return AqAdt.NullValue.INSTANCE;
-        }
-        if (value instanceof Struct struct) {
-            return AqAdt.create(struct.getSQLTypeName(),
-                                detachAttributes(struct.getAttributes(Map.of()), maxBodyBytes, maxLobCharacters));
-        }
-        if (value instanceof OracleArray array) {
-            try (SqlResource _ = array::free) {
-                return AqAdt.createArray(array.getSQLTypeName(),
-                                         detachAttributes(array.getArray(Map.of()), maxBodyBytes, maxLobCharacters));
-            }
-        }
-        if (value instanceof Blob blob) {
-            try (SqlResource _ = blob::free) {
-                long length = blob.length();
-                requireLength(length, maxBodyBytes, "max-body-bytes");
-                return AqBlob.create(blob.getBytes(1, (int) length));
-            }
-        }
-        if (value instanceof Clob clob) {
-            try (SqlResource _ = clob::free) {
-                long length = clob.length();
-                requireLength(length, maxLobCharacters, "max-lob-characters");
-                String text = clob.getSubString(1, (int) length);
-                return clob instanceof NClob ? AqClob.createNational(text) : AqClob.create(text);
-            }
-        }
-        if (value instanceof SQLXML xml) {
-            try (SqlResource _ = xml::free) {
-                return AqXml.create(xml.getString());
-            }
-        }
-        return AqValues.sqlValue(value);
-    }
-
-    private static List<Object> detachAttributes(Object values, int maxBodyBytes, int maxLobCharacters) throws SQLException {
-        List<Object> attributes = new ArrayList<>();
-        Exception failure = null;
-        for (int i = 0; i < java.lang.reflect.Array.getLength(values); i++) {
-            try {
-                attributes.add(detach(java.lang.reflect.Array.get(values, i), maxBodyBytes, maxLobCharacters));
-            } catch (SQLException | RuntimeException e) {
-                // Finish detaching siblings so their JDBC resources are released as well.
-                if (failure == null) {
-                    failure = e;
-                } else if (failure != e) {
-                    failure.addSuppressed(e);
-                }
-            }
-        }
-        if (failure instanceof SQLException sql) {
-            throw sql;
-        }
-        if (failure instanceof RuntimeException runtime) {
-            throw runtime;
-        }
-        return attributes;
-    }
-
-    private static Object attach(Object value, Connection connection, List<AutoCloseable> resources) throws SQLException {
-        if (value instanceof AqAdt.NullValue) {
-            return null;
-        }
-        if (value instanceof AqAdt adt) {
-            List<Object> detached = adt.attributes();
-            Object[] attributes = new Object[detached.size()];
-            for (int i = 0; i < attributes.length; i++) {
-                attributes[i] = attach(detached.get(i), connection, resources);
-            }
-            return switch (adt.kind()) {
-                case STRUCT -> connection.createStruct(adt.typeName(), attributes);
-                case ARRAY -> {
-                    Array array = connection.unwrap(OracleConnection.class).createOracleArray(adt.typeName(), attributes);
-                    resources.add(array::free);
-                    yield array;
-                }
-            };
-        }
-        if (value instanceof AqXml xml) {
-            XMLType nativeXml = XMLType.createXML(connection, xml.text());
-            resources.add(nativeXml::close);
-            return nativeXml;
-        }
-        if (value instanceof AqBlob blob) {
-            Blob nativeBlob = connection.createBlob();
-            resources.add(nativeBlob::free);
-            nativeBlob.setBytes(1, blob.bytes());
-            return nativeBlob;
-        }
-        if (value instanceof AqClob clob) {
-            Clob nativeClob = clob.national() ? connection.createNClob() : connection.createClob();
-            resources.add(nativeClob::free);
-            nativeClob.setString(1, clob.text());
-            return nativeClob;
-        }
-        return AqValues.sqlValue(value);
-    }
-
-    private static AQjmsSession aqSession(Session session) {
-        if (session instanceof AQjmsSession aq) {
-            return aq;
-        }
-        throw new MessagingException("Native AQ payloads require an Oracle AQ session");
-    }
-
     private static void requireJmsHeaders(javax.jms.Message message) {
         if (message instanceof AdtMessage) {
             throw new MessagingException("Native AQ ADT/XML payloads do not support JMS type, reply-to, or user properties");
@@ -495,76 +317,6 @@ final class AqMessageMapper {
     private static void requireObjectMessages(AqRuntimeConfig config) {
         if (!config.allowObjectMessages()) {
             throw new MessagingException("AQ ObjectMessage is disabled; enable allow-object-messages only for trusted data");
-        }
-    }
-
-    private static void requireLength(long length, int limit, String setting) {
-        if (length < 0 || length > limit) {
-            throw new MessagingException("AQ payload length " + length + " exceeds " + setting + " " + limit);
-        }
-    }
-
-    private interface SqlResource extends AutoCloseable {
-        @Override
-        void close() throws SQLException;
-    }
-
-    private static final class FailedAdtData implements OracleData {
-        private final Exception failure;
-
-        private FailedAdtData(Exception failure) {
-            this.failure = failure;
-        }
-
-        @Override
-        public Object toJDBCObject(Connection connection) throws SQLException {
-            throw new SQLException("Cannot map an unavailable AQ ADT payload", failure);
-        }
-    }
-
-    private static final class AdtData implements OracleData {
-        private final AqAdt payload;
-        private final List<AutoCloseable> resources = new ArrayList<>();
-
-        private AdtData(AqAdt payload) {
-            this.payload = payload;
-        }
-
-        @Override
-        public Object toJDBCObject(Connection connection) throws SQLException {
-            try {
-                return attach(payload, connection, resources);
-            } catch (SQLException | RuntimeException | Error failure) {
-                releaseAfterFailure(failure);
-                throw failure;
-            }
-        }
-
-        private void releaseAfterFailure(Throwable failure) {
-            try {
-                release();
-            } catch (SQLException cleanup) {
-                failure.addSuppressed(cleanup);
-            }
-        }
-
-        private void release() throws SQLException {
-            SQLException failure = null;
-            for (AutoCloseable resource : resources.reversed()) {
-                try {
-                    resource.close();
-                } catch (Exception e) {
-                    if (failure == null) {
-                        failure = new SQLException("Cannot release AQ ADT resources", e);
-                    } else {
-                        failure.addSuppressed(e);
-                    }
-                }
-            }
-            resources.clear();
-            if (failure != null) {
-                throw failure;
-            }
         }
     }
 }
