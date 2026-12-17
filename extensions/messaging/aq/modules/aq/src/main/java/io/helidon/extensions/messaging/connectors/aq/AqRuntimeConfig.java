@@ -46,24 +46,88 @@ record AqRuntimeConfig(String channelName,
                        boolean allowObjectMessages,
                        Duration closeTimeout,
                        AqReconnectConfig reconnect,
-                       Optional<String> messageSelector,
-                       boolean durable,
-                       Optional<String> subscriptionName,
-                       Optional<String> recipientName,
-                       boolean noLocal,
-                       int maxBodyBytes,
-                       int maxLobCharacters,
-                       Duration receiveTimeout,
-                       int deliveryMode,
-                       int priority,
-                       Duration timeToLive,
-                       Optional<String> enqueueTransformation) {
+                       Direction direction) {
     static AqRuntimeConfig incoming(AqConnectorConfig defaults, AqIncomingConfig channel) {
-        return create(channel.channelName(), defaults, channel, channel, defaults, true);
+        AqDestinationType destinationType = destinationType(defaults, channel);
+        Optional<String> selector = inherit(channel.messageSelector(), defaults.messageSelector());
+        Optional<String> subscription = channel.subscriptionName();
+        if (subscription.isEmpty() && !channel.durable().equals(Optional.of(false))) {
+            subscription = defaults.subscriptionName();
+        }
+        Optional<String> recipient = inherit(channel.recipientName(), defaults.recipientName());
+        boolean durable = inherit(channel.durable(), defaults.durable()).orElse(false);
+        boolean noLocal = inherit(channel.noLocal(), defaults.noLocal()).orElse(false);
+        Duration receiveTimeout = inherit(channel.receiveTimeout(), defaults.receiveTimeout()).orElse(Duration.ofMillis(100));
+        int maxBodyBytes = inherit(channel.maxBodyBytes(), defaults.maxBodyBytes())
+                .map(AqRuntimeConfig::requireBodyBytes)
+                .orElse(1_048_576);
+        int maxLobCharacters = inherit(channel.maxLobCharacters(), defaults.maxLobCharacters()).orElse(1_048_576);
+        requireNonBlank("message-selector", selector);
+        requireNonBlank("subscription-name", subscription);
+        requireNonBlank("recipient-name", recipient);
+        requireMillis("receive-timeout", receiveTimeout, false);
+        if (maxLobCharacters < 1) {
+            throw new IllegalArgumentException("max-lob-characters must be greater than zero");
+        }
+        if (destinationType == AqDestinationType.QUEUE
+                && (durable || noLocal || subscription.isPresent() || recipient.isPresent())) {
+            throw new IllegalArgumentException("AQ subscriptions, recipient-name, and no-local require destination-type TOPIC");
+        }
+        if (durable && subscription.isEmpty()) {
+            throw new IllegalArgumentException("A durable AQ subscription requires subscription-name");
+        }
+        if (!durable && subscription.isPresent()) {
+            throw new IllegalArgumentException("subscription-name requires durable=true");
+        }
+        if (durable && recipient.isPresent()) {
+            throw new IllegalArgumentException("recipient-name and durable subscriptions are mutually exclusive");
+        }
+        if (recipient.isPresent() && noLocal) {
+            throw new IllegalArgumentException("no-local cannot be combined with recipient-name");
+        }
+        var receive = new Receive(selector, durable, subscription, recipient, noLocal, maxBodyBytes, maxLobCharacters,
+                                  receiveTimeout);
+        return create(channel.channelName(), defaults, channel, destinationType, receive);
     }
 
     static AqRuntimeConfig outgoing(AqConnectorConfig defaults, AqOutgoingConfig channel) {
-        return create(channel.channelName(), defaults, channel, defaults, channel, false);
+        Duration timeToLive = inherit(channel.timeToLive(), defaults.timeToLive()).orElse(Duration.ZERO);
+        Optional<String> transformation = inherit(channel.enqueueTransformation(), defaults.enqueueTransformation())
+                .filter(AqEnqueueTransformationConfig::enabled)
+                .flatMap(AqEnqueueTransformationConfig::name);
+        int deliveryMode = inherit(channel.deliveryMode(), defaults.deliveryMode()).orElse(DeliveryMode.PERSISTENT);
+        int priority = inherit(channel.priority(), defaults.priority()).orElse(4);
+        requireMillis("time-to-live", timeToLive, true);
+        // The Oracle AQ JDBC enqueue path narrows milliseconds to an int before converting to seconds.
+        if (timeToLive.compareTo(Duration.ofMillis(Integer.MAX_VALUE)) > 0) {
+            throw new IllegalArgumentException("time-to-live must not exceed 2147483647 milliseconds");
+        }
+        if (deliveryMode != DeliveryMode.PERSISTENT && deliveryMode != DeliveryMode.NON_PERSISTENT) {
+            throw new IllegalArgumentException("delivery-mode must be 1 (nonpersistent) or 2 (persistent)");
+        }
+        if (priority < 0 || priority > 9) {
+            throw new IllegalArgumentException("priority must be between 0 and 9");
+        }
+        var send = new Send(deliveryMode, priority, timeToLive, transformation);
+        return create(channel.channelName(), defaults, channel, destinationType(defaults, channel), send);
+    }
+
+    boolean incoming() {
+        return direction instanceof Receive;
+    }
+
+    Receive receive() {
+        if (direction instanceof Receive receive) {
+            return receive;
+        }
+        throw new IllegalStateException("Outgoing AQ channel " + channelName + " has no receive settings");
+    }
+
+    Send send() {
+        if (direction instanceof Send send) {
+            return send;
+        }
+        throw new IllegalStateException("Incoming AQ channel " + channelName + " has no send settings");
     }
 
     @Override
@@ -75,9 +139,8 @@ record AqRuntimeConfig(String channelName,
     private static AqRuntimeConfig create(String channelName,
                                           AqConnectorConfig defaults,
                                           AqChannelOptions channel,
-                                          AqIncomingOptions incoming,
-                                          AqOutgoingOptions outgoing,
-                                          boolean receiving) {
+                                          AqDestinationType destinationType,
+                                          Direction direction) {
         Objects.requireNonNull(channelName);
         requireNonBlank("channel-name", Optional.of(channelName));
         Optional<Source> defaultSource = source(defaults);
@@ -90,78 +153,15 @@ record AqRuntimeConfig(String channelName,
                                                      + "or supply a DataSource or ConnectionFactory"));
         boolean directOverride = channel.destination().isPresent() || channel.schema().isPresent();
         Optional<AqJndiConfig> jndi = directOverride ? Optional.empty() : inherit(channel.jndi(), defaults.jndi());
-        Optional<String> directDestination = defaults.jndi().isEmpty()
-                ? inherit(channel.destination(), defaults.destination()) : channel.destination();
-        String destination = jndi.map(AqJndiConfig::destination).or(() -> directDestination)
+        // Validation excludes direct names and schemas at any scope that supplies JNDI settings.
+        String destination = jndi.map(AqJndiConfig::destination).or(channel::destination).or(defaults::destination)
                 .orElseThrow(() -> new IllegalArgumentException("AQ destination is required for channel " + channelName));
-        Optional<String> schema = jndi.isPresent() ? Optional.empty()
-                : defaults.jndi().isEmpty() ? inherit(channel.schema(), defaults.schema()) : channel.schema();
+        Optional<String> schema = jndi.isPresent() ? Optional.empty() : inherit(channel.schema(), defaults.schema());
         Optional<String> clientId = inherit(channel.clientId(), defaults.clientId());
-        Optional<String> selector = inherit(incoming.messageSelector(), defaults.messageSelector());
-        Optional<String> subscription = incoming.subscriptionName();
-        if (subscription.isEmpty() && !incoming.durable().equals(Optional.of(false))) {
-            subscription = defaults.subscriptionName();
-        }
-        Optional<String> recipient = inherit(incoming.recipientName(), defaults.recipientName());
-        AqDestinationType destinationType = inherit(channel.destinationType(), defaults.destinationType())
-                .orElse(AqDestinationType.QUEUE);
-        boolean durable = inherit(incoming.durable(), defaults.durable()).orElse(false);
-        boolean noLocal = inherit(incoming.noLocal(), defaults.noLocal()).orElse(false);
-        Duration receiveTimeout = inherit(incoming.receiveTimeout(), defaults.receiveTimeout()).orElse(Duration.ofMillis(100));
         Duration closeTimeout = inherit(channel.closeTimeout(), defaults.closeTimeout()).orElse(Duration.ofSeconds(10));
         AqReconnectConfig reconnect = inherit(channel.reconnect(), defaults.reconnect()).orElseGet(AqReconnectConfig::create);
-        Duration timeToLive = inherit(outgoing.timeToLive(), defaults.timeToLive()).orElse(Duration.ZERO);
-        Optional<String> enqueueTransformation = receiving ? Optional.empty()
-                : inherit(outgoing.enqueueTransformation(), defaults.enqueueTransformation())
-                        .filter(AqEnqueueTransformationConfig::enabled)
-                        .flatMap(AqEnqueueTransformationConfig::name);
-        Size bodySize = inherit(incoming.maxBodyBytes(), defaults.maxBodyBytes()).orElseGet(() -> Size.create(1_048_576));
-        int maxBodyBytes = receiving ? requireBodyBytes(bodySize) : 1_048_576;
-        int maxLobCharacters = inherit(incoming.maxLobCharacters(), defaults.maxLobCharacters()).orElse(1_048_576);
-        int deliveryMode = inherit(outgoing.deliveryMode(), defaults.deliveryMode()).orElse(DeliveryMode.PERSISTENT);
-        int priority = inherit(outgoing.priority(), defaults.priority()).orElse(4);
-        requireNonBlank("destination", Optional.of(destination));
-        requireNonBlank("schema", schema);
         requireNonBlank("client-id", clientId);
         requireMillis("close-timeout", closeTimeout, false);
-        if (receiving) {
-            requireNonBlank("message-selector", selector);
-            requireNonBlank("subscription-name", subscription);
-            requireNonBlank("recipient-name", recipient);
-            requireMillis("receive-timeout", receiveTimeout, false);
-            if (maxLobCharacters < 1) {
-                throw new IllegalArgumentException("max-lob-characters must be greater than zero");
-            }
-            if (destinationType == AqDestinationType.QUEUE
-                    && (durable || noLocal || subscription.isPresent() || recipient.isPresent())) {
-                throw new IllegalArgumentException("AQ subscriptions, recipient-name, and no-local require "
-                                                           + "destination-type TOPIC");
-            }
-            if (durable && subscription.isEmpty()) {
-                throw new IllegalArgumentException("A durable AQ subscription requires subscription-name");
-            }
-            if (!durable && subscription.isPresent()) {
-                throw new IllegalArgumentException("subscription-name requires durable=true");
-            }
-            if (durable && recipient.isPresent()) {
-                throw new IllegalArgumentException("recipient-name and durable subscriptions are mutually exclusive");
-            }
-            if (recipient.isPresent() && noLocal) {
-                throw new IllegalArgumentException("no-local cannot be combined with recipient-name");
-            }
-        } else {
-            requireMillis("time-to-live", timeToLive, true);
-            // The Oracle AQ JDBC enqueue path narrows milliseconds to an int before converting to seconds.
-            if (timeToLive.compareTo(Duration.ofMillis(Integer.MAX_VALUE)) > 0) {
-                throw new IllegalArgumentException("time-to-live must not exceed 2147483647 milliseconds");
-            }
-            if (deliveryMode != DeliveryMode.PERSISTENT && deliveryMode != DeliveryMode.NON_PERSISTENT) {
-                throw new IllegalArgumentException("delivery-mode must be 1 (nonpersistent) or 2 (persistent)");
-            }
-            if (priority < 0 || priority > 9) {
-                throw new IllegalArgumentException("priority must be between 0 and 9");
-            }
-        }
         return new AqRuntimeConfig(channelName,
                                    destination,
                                    schema,
@@ -175,18 +175,11 @@ record AqRuntimeConfig(String channelName,
                                    inherit(channel.allowObjectMessages(), defaults.allowObjectMessages()).orElse(false),
                                    closeTimeout,
                                    reconnect,
-                                   selector,
-                                   durable,
-                                   subscription,
-                                   recipient,
-                                   noLocal,
-                                   maxBodyBytes,
-                                   maxLobCharacters,
-                                   receiveTimeout,
-                                   deliveryMode,
-                                   priority,
-                                   timeToLive,
-                                   enqueueTransformation);
+                                   direction);
+    }
+
+    private static AqDestinationType destinationType(AqConnectorConfig defaults, AqChannelOptions channel) {
+        return inherit(channel.destinationType(), defaults.destinationType()).orElse(AqDestinationType.QUEUE);
     }
 
     private static <T> Optional<T> inherit(Optional<T> channel, Optional<T> defaults) {
@@ -218,7 +211,7 @@ record AqRuntimeConfig(String channelName,
         }
         requireNonBlank("data-source", options.dataSourceName());
         requireNonBlank("connection-factory", options.connectionFactoryName());
-        return sources.stream().findFirst();
+        return sources.isEmpty() ? Optional.empty() : Optional.of(sources.getFirst());
     }
 
     private static void validateDestination(AqChannelOptions options) {
@@ -250,10 +243,27 @@ record AqRuntimeConfig(String channelName,
         }
     }
 
+    private sealed interface Direction {
+    }
+
     sealed interface Source {
         default Connection createConnection(ConnectionFactory factory) throws JMSException {
             return factory.createConnection();
         }
+    }
+
+    record Receive(Optional<String> messageSelector,
+                   boolean durable,
+                   Optional<String> subscriptionName,
+                   Optional<String> recipientName,
+                   boolean noLocal,
+                   int maxBodyBytes,
+                   int maxLobCharacters,
+                   Duration receiveTimeout) implements Direction {
+    }
+
+    record Send(int deliveryMode, int priority, Duration timeToLive, Optional<String> enqueueTransformation)
+            implements Direction {
     }
 
     record Direct(AqConnectionConfig connection) implements Source {

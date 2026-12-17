@@ -127,7 +127,7 @@ final class AqIncomingChannel implements IncomingChannel {
         Message nativeMessage = null;
         try {
             try {
-                nativeMessage = current.consumer().receive(config.receiveTimeout().toMillis());
+                nativeMessage = current.consumer().receive(config.receive().receiveTimeout().toMillis());
             } finally {
                 lifecycle.endReceive(nativeMessage != null);
             }

@@ -69,13 +69,15 @@ class AqConfigTest {
         assertThat(incoming.payloadType(), is(AqPayloadType.JMS));
         assertThat(incoming.transacted(), is(true));
         assertThat(incoming.allowObjectMessages(), is(false));
-        assertThat(incoming.receiveTimeout(), is(Duration.ofMillis(100)));
+        assertThat(incoming.receive().receiveTimeout(), is(Duration.ofMillis(100)));
         assertThat(incoming.closeTimeout(), is(Duration.ofSeconds(10)));
-        assertThat(incoming.maxBodyBytes(), is(1_048_576));
-        assertThat(incoming.maxLobCharacters(), is(1_048_576));
-        assertThat(incoming.deliveryMode(), is(DeliveryMode.PERSISTENT));
-        assertThat(incoming.priority(), is(4));
-        assertThat(incoming.timeToLive(), is(Duration.ZERO));
+        assertThat(incoming.receive().maxBodyBytes(), is(1_048_576));
+        assertThat(incoming.receive().maxLobCharacters(), is(1_048_576));
+
+        AqRuntimeConfig outgoing = AqRuntimeConfig.outgoing(defaults, outgoing());
+        assertThat(outgoing.send().deliveryMode(), is(DeliveryMode.PERSISTENT));
+        assertThat(outgoing.send().priority(), is(4));
+        assertThat(outgoing.send().timeToLive(), is(Duration.ZERO));
 
         AqIncomingConfig overrides = AqIncomingConfig.builder(incoming())
                 .destination("CUSTOM_ORDERS")
@@ -87,7 +89,7 @@ class AqConfigTest {
         assertThat(effective.destination(), is("CUSTOM_ORDERS"));
         assertThat(effective.payloadType(), is(AqPayloadType.ADT));
         assertThat(effective.transacted(), is(false));
-        assertThat(effective.receiveTimeout(), is(Duration.ofSeconds(2)));
+        assertThat(effective.receive().receiveTimeout(), is(Duration.ofSeconds(2)));
     }
 
     @Test
@@ -129,10 +131,10 @@ class AqConfigTest {
         assertThat(direct.toString(), not(containsString("secret-password")));
         assertThat(direct.toString(), not(containsString("jdbc:oracle")));
         assertThat(runtime.payloadType(), is(AqPayloadType.XML));
-        assertThat(runtime.receiveTimeout(), is(Duration.ofSeconds(1)));
+        assertThat(runtime.receive().receiveTimeout(), is(Duration.ofSeconds(1)));
         assertThat(runtime.closeTimeout(), is(Duration.ofSeconds(4)));
-        assertThat(runtime.maxBodyBytes(), is(2048));
-        assertThat(runtime.maxLobCharacters(), is(17));
+        assertThat(runtime.receive().maxBodyBytes(), is(2048));
+        assertThat(runtime.receive().maxLobCharacters(), is(17));
         assertThat(defaults.toString(), not(containsString("secret-password")));
         assertThat(runtime.toString(), not(containsString("secret-password")));
         assertThat(AqIncomingConfig.builder(incoming()).connection(defaults.connection().orElseThrow()).build().toString(),
@@ -223,24 +225,24 @@ class AqConfigTest {
     void binarySizeAndLobCharacterLimitInheritIndependently() {
         AqConnectorConfig defaults = AqConnectorConfig.builder(defaults())
                 .maxBodyBytes(Size.create(2048)).maxLobCharacters(12).buildPrototype();
-        AqRuntimeConfig inherited = AqRuntimeConfig.incoming(defaults, incoming());
+        var inherited = AqRuntimeConfig.incoming(defaults, incoming()).receive();
         assertThat(inherited.maxBodyBytes(), is(2048));
         assertThat(inherited.maxLobCharacters(), is(12));
 
-        AqRuntimeConfig binaryOverride = AqRuntimeConfig.incoming(defaults,
-                AqIncomingConfig.builder(incoming()).maxBodyBytes(Size.parse("3 KiB")).build());
+        var binaryOverride = AqRuntimeConfig.incoming(defaults,
+                AqIncomingConfig.builder(incoming()).maxBodyBytes(Size.parse("3 KiB")).build()).receive();
         assertThat(binaryOverride.maxBodyBytes(), is(3072));
         assertThat(binaryOverride.maxLobCharacters(), is(12));
 
-        AqRuntimeConfig characterOverride = AqRuntimeConfig.incoming(defaults,
-                AqIncomingConfig.builder(incoming()).maxLobCharacters(5).build());
+        var characterOverride = AqRuntimeConfig.incoming(defaults,
+                AqIncomingConfig.builder(incoming()).maxLobCharacters(5).build()).receive();
         assertThat(characterOverride.maxBodyBytes(), is(2048));
         assertThat(characterOverride.maxLobCharacters(), is(5));
 
         Config config = Config.just(ConfigSources.create(Map.of("destination", "ORDERS", "data-source", "test-db",
                                                                 "max-body-bytes", "1 MiB")));
         AqConnectorConfig configured = AqConnectorConfig.builder().name("aq").config(config).buildPrototype();
-        assertThat(AqRuntimeConfig.incoming(configured, incoming()).maxBodyBytes(), is(1_048_576));
+        assertThat(AqRuntimeConfig.incoming(configured, incoming()).receive().maxBodyBytes(), is(1_048_576));
     }
 
     @Test
@@ -287,20 +289,26 @@ class AqConfigTest {
         assertThat(AqRuntimeConfig.incoming(defaults(), AqIncomingConfig.builder(incoming())
                 .destinationType(AqDestinationType.TOPIC)
                 .recipientName("recipient")
-                .build()).recipientName(), is(Optional.of("recipient")));
+                .build()).receive().recipientName(), is(Optional.of("recipient")));
     }
 
     @Test
     void testOnlyEffectiveChannelDirectionIsValidated() {
         var defaults = AqConnectorConfig.builder(defaults())
                 .receiveTimeout(Duration.ZERO)
+                .maxBodyBytes(Size.ZERO)
                 .timeToLive(Duration.ofDays(30))
                 .buildPrototype();
         Duration valid = Duration.ofSeconds(1);
-        var incoming = AqIncomingConfig.builder(incoming()).receiveTimeout(valid).build();
+        var incoming = AqIncomingConfig.builder(incoming()).receiveTimeout(valid).maxBodyBytes(Size.create(42)).build();
         var outgoing = AqOutgoingConfig.builder(outgoing()).timeToLive(valid).build();
-        assertThat(AqRuntimeConfig.incoming(defaults, incoming).receiveTimeout(), is(valid));
-        assertThat(AqRuntimeConfig.outgoing(defaults, outgoing).timeToLive(), is(valid));
+        var consumer = AqRuntimeConfig.incoming(defaults, incoming);
+        var producer = AqRuntimeConfig.outgoing(defaults, outgoing);
+        assertThat(consumer.receive().receiveTimeout(), is(valid));
+        assertThat(consumer.receive().maxBodyBytes(), is(42));
+        assertThat(producer.send().timeToLive(), is(valid));
+        assertThrows(IllegalStateException.class, consumer::send);
+        assertThrows(IllegalStateException.class, producer::receive);
     }
 
     @Test
@@ -309,7 +317,7 @@ class AqConfigTest {
         for (Duration ttl : List.of(Duration.ZERO, Duration.ofMillis(1), Duration.ofMillis(500),
                                     Duration.ofMillis(60_500), maximum)) {
             var channel = AqOutgoingConfig.builder(outgoing()).timeToLive(ttl).build();
-            assertThat(AqRuntimeConfig.outgoing(defaults(), channel).timeToLive(), is(ttl));
+            assertThat(AqRuntimeConfig.outgoing(defaults(), channel).send().timeToLive(), is(ttl));
         }
         for (Duration ttl : List.of(Duration.ofMillis(-1), Duration.ofNanos(1), maximum.plusMillis(1), Duration.ofDays(50))) {
             var channel = AqOutgoingConfig.builder(outgoing()).timeToLive(ttl).build();
@@ -373,8 +381,8 @@ class AqConfigTest {
                 .build();
         AqIncomingConfig typed = AqIncomingConfig.builder(incoming()).durable(false).build();
         AqRuntimeConfig runtime = AqRuntimeConfig.incoming(connector.prototype(), typed);
-        assertThat(runtime.durable(), is(false));
-        assertThat(runtime.subscriptionName(), is(Optional.empty()));
+        assertThat(runtime.receive().durable(), is(false));
+        assertThat(runtime.receive().subscriptionName(), is(Optional.empty()));
         assertThat(connector.incoming(typed), notNullValue());
 
         MessagingIncomingConfig configured = MessagingIncomingConfig.builder()

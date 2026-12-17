@@ -273,8 +273,9 @@ final class AqResources implements AutoCloseable {
                     closeLate(createdProducer, createdSession);
                     return;
                 }
-                if (config.enqueueTransformation().isPresent()) {
-                    AqEnqueueTransformation.configure(createdProducer, config.enqueueTransformation().orElseThrow());
+                var transformation = config.send().enqueueTransformation();
+                if (transformation.isPresent()) {
+                    AqEnqueueTransformation.configure(createdProducer, transformation.orElseThrow());
                     AqEnqueueTransformation.requireClassicDestination(createdSession, destination);
                     if (isClosed()) {
                         closeLate(createdProducer, createdSession);
@@ -367,18 +368,19 @@ final class AqResources implements AutoCloseable {
     }
 
     private MessageConsumer createConsumer(Session current, Destination destination) throws JMSException {
-        String selector = config.messageSelector().orElse(null);
-        if (config.recipientName().isPresent()) {
+        var receive = config.receive();
+        String selector = receive.messageSelector().orElse(null);
+        if (receive.recipientName().isPresent()) {
             return aqSession(current).createTopicReceiver((Topic) destination,
-                                                         config.recipientName().orElseThrow(),
+                                                         receive.recipientName().orElseThrow(),
                                                          selector,
                                                          AqMessageMapper.payloadFactory(config));
         }
-        if (config.durable() && config.payloadType() != AqPayloadType.JMS) {
+        if (receive.durable() && config.payloadType() != AqPayloadType.JMS) {
             return aqSession(current).createDurableSubscriber((Topic) destination,
-                                                             config.subscriptionName().orElseThrow(),
+                                                             receive.subscriptionName().orElseThrow(),
                                                              selector,
-                                                             config.noLocal(),
+                                                             receive.noLocal(),
                                                              AqMessageMapper.payloadFactory(config));
         }
         if (config.payloadType() != AqPayloadType.JMS) {
@@ -386,15 +388,15 @@ final class AqResources implements AutoCloseable {
                                                      selector,
                                                      AqMessageMapper.payloadFactory(config),
                                                      null,
-                                                     config.noLocal());
+                                                     receive.noLocal());
         }
-        if (config.durable()) {
+        if (receive.durable()) {
             return current.createDurableSubscriber((Topic) destination,
-                                                   config.subscriptionName().orElseThrow(),
+                                                   receive.subscriptionName().orElseThrow(),
                                                    selector,
-                                                   config.noLocal());
+                                                   receive.noLocal());
         }
-        return current.createConsumer(destination, selector, config.noLocal());
+        return current.createConsumer(destination, selector, receive.noLocal());
     }
 
     private AQjmsSession aqSession(Session current) {

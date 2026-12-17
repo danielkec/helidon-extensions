@@ -134,7 +134,7 @@ final class AqMessageMapper {
         return switch (config.payloadType()) {
             case JMS -> null;
             case XML -> XMLType.getORADataFactory();
-            case ADT -> AqSqlMapper.adtFactory(config.maxBodyBytes(), config.maxLobCharacters());
+            case ADT -> AqSqlMapper.adtFactory(config.receive().maxBodyBytes(), config.receive().maxLobCharacters());
         };
     }
 
@@ -153,7 +153,7 @@ final class AqMessageMapper {
         }
         if (message instanceof BytesMessage bytes) {
             long length = bytes.getBodyLength();
-            AqValues.requireLength(length, config.maxBodyBytes(), "max-body-bytes");
+            AqValues.requireLength(length, config.receive().maxBodyBytes(), "max-body-bytes");
             byte[] result = new byte[(int) length];
             byte[] chunk = new byte[Math.min(8192, result.length)];
             int offset = 0;

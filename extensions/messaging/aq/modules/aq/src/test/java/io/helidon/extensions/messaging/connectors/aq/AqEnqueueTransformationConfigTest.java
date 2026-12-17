@@ -68,19 +68,17 @@ class AqEnqueueTransformationConfigTest {
 
     @Test
     void absentPolicyDoesNotApplyATransformation() {
-        assertThat(AqRuntimeConfig.outgoing(defaults(), outgoing()).enqueueTransformation(), is(Optional.empty()));
-        assertThat(AqRuntimeConfig.incoming(defaults(), incoming()).enqueueTransformation(), is(Optional.empty()));
+        assertThat(AqRuntimeConfig.outgoing(defaults(), outgoing()).send().enqueueTransformation(), is(Optional.empty()));
     }
 
     @Test
-    void connectorPolicyIsInheritedOnlyByOutgoingChannels() {
+    void outgoingChannelInheritsConnectorPolicy() {
         AqConnectorConfig connector = AqConnectorConfig.builder(defaults())
                 .enqueueTransformation(transformation -> transformation.name("APP.DEFAULT_TRANSFORM"))
                 .buildPrototype();
 
-        assertThat(AqRuntimeConfig.outgoing(connector, outgoing()).enqueueTransformation(),
+        assertThat(AqRuntimeConfig.outgoing(connector, outgoing()).send().enqueueTransformation(),
                    is(Optional.of("APP.DEFAULT_TRANSFORM")));
-        assertThat(AqRuntimeConfig.incoming(connector, incoming()).enqueueTransformation(), is(Optional.empty()));
     }
 
     @Test
@@ -92,7 +90,7 @@ class AqEnqueueTransformationConfigTest {
                 .enqueueTransformation(transformation -> transformation.name("APP.CHANNEL_TRANSFORM"))
                 .build();
 
-        assertThat(AqRuntimeConfig.outgoing(connector, channel).enqueueTransformation(),
+        assertThat(AqRuntimeConfig.outgoing(connector, channel).send().enqueueTransformation(),
                    is(Optional.of("APP.CHANNEL_TRANSFORM")));
     }
 
@@ -106,7 +104,7 @@ class AqEnqueueTransformationConfigTest {
                 .build();
 
         assertThat(channel.enqueueTransformation().orElseThrow().name(), is(Optional.empty()));
-        assertThat(AqRuntimeConfig.outgoing(connector, channel).enqueueTransformation(), is(Optional.empty()));
+        assertThat(AqRuntimeConfig.outgoing(connector, channel).send().enqueueTransformation(), is(Optional.empty()));
     }
 
     @Test
@@ -118,8 +116,8 @@ class AqEnqueueTransformationConfigTest {
                 .enqueueTransformation(transformation -> transformation.name("APP.CHANNEL_TRANSFORM"))
                 .build();
 
-        assertThat(AqRuntimeConfig.outgoing(connector, outgoing()).enqueueTransformation(), is(Optional.empty()));
-        assertThat(AqRuntimeConfig.outgoing(connector, channel).enqueueTransformation(),
+        assertThat(AqRuntimeConfig.outgoing(connector, outgoing()).send().enqueueTransformation(), is(Optional.empty()));
+        assertThat(AqRuntimeConfig.outgoing(connector, channel).send().enqueueTransformation(),
                    is(Optional.of("APP.CHANNEL_TRANSFORM")));
     }
 
@@ -134,19 +132,15 @@ class AqEnqueueTransformationConfigTest {
         AqEnqueueTransformationConfig disabled = AqEnqueueTransformationConfig.create(
                 Config.just(ConfigSources.create(Map.of("enabled", "false"))));
 
-        assertThat(AqRuntimeConfig.outgoing(connector, outgoing()).enqueueTransformation(),
+        assertThat(AqRuntimeConfig.outgoing(connector, outgoing()).send().enqueueTransformation(),
                    is(Optional.of("APP.CONFIGURED")));
-        assertThat(AqRuntimeConfig.outgoing(connector, channel).enqueueTransformation(), is(Optional.empty()));
+        assertThat(AqRuntimeConfig.outgoing(connector, channel).send().enqueueTransformation(), is(Optional.empty()));
         assertThat(disabled.enabled(), is(false));
         assertThat(disabled.name(), is(Optional.empty()));
     }
 
     private static AqConnectorConfig defaults() {
         return AqConnectorConfig.builder().name("aq").dataSourceName("test-db").destination("ORDERS").buildPrototype();
-    }
-
-    private static AqIncomingConfig incoming() {
-        return AqIncomingConfig.builder().connector("aq").channelName("orders").build();
     }
 
     private static AqOutgoingConfig outgoing() {

@@ -262,16 +262,17 @@ final class AqOutgoingChannel implements OutgoingChannel {
 
     private void send(AqResources generation, javax.jms.Message nativeMessage, AQjmsAgent[] recipients) throws JMSException {
         MessageProducer producer = generation.producer();
+        var send = config.send();
         if (recipients.length > 0) {
             ((AQjmsProducer) producer).publish(nativeMessage,
                                                recipients,
-                                               config.deliveryMode(),
-                                               config.priority(),
-                                               config.timeToLive().toMillis());
+                                               send.deliveryMode(),
+                                               send.priority(),
+                                               send.timeToLive().toMillis());
         } else if (producer instanceof AQjmsProducer aq && config.destinationType() == AqDestinationType.TOPIC) {
-            aq.publish(nativeMessage, config.deliveryMode(), config.priority(), config.timeToLive().toMillis());
+            aq.publish(nativeMessage, send.deliveryMode(), send.priority(), send.timeToLive().toMillis());
         } else {
-            producer.send(nativeMessage, config.deliveryMode(), config.priority(), config.timeToLive().toMillis());
+            producer.send(nativeMessage, send.deliveryMode(), send.priority(), send.timeToLive().toMillis());
         }
     }
 
