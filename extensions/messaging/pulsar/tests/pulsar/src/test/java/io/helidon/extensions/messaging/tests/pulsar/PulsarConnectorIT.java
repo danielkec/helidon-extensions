@@ -771,8 +771,10 @@ class PulsarConnectorIT {
                 receive-timeout: PT30S
                 """);
         try (PulsarClient client = newClient()) {
-            seedBacklog(client, topic + "-partition-0", subscription, List.of("a", "b", "c"));
-            seedBacklog(client, topic + "-partition-1", subscription, List.of("d", "e", "f"));
+            String firstPartition = topic + "-partition-0";
+            String secondPartition = topic + "-partition-1";
+            seedBacklog(client, firstPartition, subscription, List.of("a", "b", "c"));
+            seedBacklog(client, secondPartition, subscription, List.of("d", "e", "f"));
             ServiceRegistryManager manager = PulsarScenarioRegistry.create(yaml, BatchReceiver.class);
             try {
                 BatchReceiver receiver = manager.registry().get(BatchReceiver.class);
@@ -783,7 +785,8 @@ class PulsarConnectorIT {
             } finally {
                 manager.shutdown();
             }
-            assertSubscriptionEmpty(client, topic, subscription);
+            assertSubscriptionEmpty(client, firstPartition, subscription);
+            assertSubscriptionEmpty(client, secondPartition, subscription);
         }
     }
 
@@ -1028,9 +1031,13 @@ class PulsarConnectorIT {
     }
 
     private static void assertSubscriptionEmpty(PulsarClient client, String topic, String subscription) throws Exception {
+        String marker = uniqueName("settlement-marker");
+        try (Producer<String> producer = client.newProducer(Schema.STRING).topic(topic).enableBatching(false).create()) {
+            producer.send(marker);
+        }
         try (Consumer<String> consumer = stringConsumer(client, topic, subscription)) {
-            assertThat("acknowledged source messages are not redelivered after restart",
-                       consumer.receive((int) NO_MESSAGE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS), nullValue());
+            assertThat("first message after reopening subscription " + subscription + " on " + topic,
+                       receiveOne(consumer).getValue(), is(marker));
         }
     }
 
