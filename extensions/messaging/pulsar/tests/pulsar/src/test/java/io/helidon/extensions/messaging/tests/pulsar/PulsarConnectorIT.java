@@ -908,7 +908,7 @@ class PulsarConnectorIT {
         List<String> payloads = List.of("first", "second");
         String yaml = batchYaml(topic, subscription, """
                 batch-receive-max-messages: 3
-                receive-timeout: PT30S
+                receive-timeout: PT2M
                 """);
         try (PulsarClient client = newClient()) {
             seedBacklog(client, topic, subscription, payloads);
