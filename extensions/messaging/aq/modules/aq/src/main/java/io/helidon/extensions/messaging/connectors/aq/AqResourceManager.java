@@ -233,26 +233,25 @@ final class AqResourceManager implements AutoCloseable {
         }
     }
 
-    private static void writeReports(AtomicReference<Runnable> latest, Runnable report) {
-        while (true) {
+    private static void startReporter(String channel, AtomicReference<Runnable> latest, Runnable event) {
+        Thread.ofVirtual().name("aq-reconnect-report-" + channel).inheritInheritableThreadLocals(false).start(() -> {
             try {
-                report.run();
+                event.run();
             } catch (RuntimeException _) {
                 // A failed logger must not alter recovery or prevent the next diagnostic.
+            } finally {
+                // Release the slot even on Error, or hand the newest pending event to a fresh worker.
+                if (!latest.compareAndSet(event, null)) {
+                    startReporter(channel, latest, latest.get());
+                }
             }
-            if (latest.compareAndSet(report, null)) {
-                return;
-            }
-            report = latest.get();
-        }
+        });
     }
 
     private void report(Runnable event) {
         // Keep only the latest pending event if the channel's logging provider stalls.
-        var latest = latestReport;
-        if (latest.getAndSet(event) == null) {
-            Thread.ofVirtual().name("aq-reconnect-report-" + config.channelName()).inheritInheritableThreadLocals(false)
-                    .start(() -> writeReports(latest, event));
+        if (latestReport.getAndSet(event) == null) {
+            startReporter(config.channelName(), latestReport, event);
         }
     }
 
@@ -281,6 +280,11 @@ final class AqResourceManager implements AutoCloseable {
             }
             publishedAt = System.nanoTime();
             state = State.READY;
+            if (failure != null) {
+                // Queue recovery success before another disconnect can supersede this generation.
+                String channel = config.channelName();
+                report(() -> LOGGER.log(System.Logger.Level.INFO, "AQ channel {0} reconnected", channel));
+            }
             failure = null;
             changed.signalAll();
             return true;
@@ -376,13 +380,12 @@ final class AqResourceManager implements AutoCloseable {
         }
 
         private void run() {
-            boolean recovered = false;
             Throwable terminalFailure = null;
             String channel = config.channelName();
             try {
                 report(() -> LOGGER.log(System.Logger.Level.WARNING,
                                         "AQ channel {0} lost its provider connection; reconnecting", channel));
-                recovered = Boolean.TRUE.equals(config.reconnect().retry().invoke(this));
+                config.reconnect().retry().invoke(this);
             } catch (RuntimeException e) {
                 fail(retiring, e);
             } finally {
@@ -404,8 +407,6 @@ final class AqResourceManager implements AutoCloseable {
                 Throwable cause = terminalFailure;
                 report(() -> LOGGER.log(System.Logger.Level.ERROR,
                                         "AQ channel " + channel + " connection recovery stopped", cause));
-            } else if (recovered) {
-                report(() -> LOGGER.log(System.Logger.Level.INFO, "AQ channel {0} reconnected", channel));
             }
         }
     }

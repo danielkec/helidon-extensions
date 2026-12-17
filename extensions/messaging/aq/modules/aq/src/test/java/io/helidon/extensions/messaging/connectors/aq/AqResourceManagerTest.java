@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
@@ -105,7 +106,14 @@ class AqResourceManagerTest {
         ConnectionFactory factory = mock(ConnectionFactory.class);
         JMSException unreadable = mock(JMSException.class);
         var classificationFailure = new IllegalStateException("cannot inspect linked exception");
-        when(unreadable.getLinkedException()).thenThrow(classificationFailure);
+        Thread waiter = Thread.currentThread();
+        when(unreadable.getLinkedException()).thenAnswer(_ -> {
+            // Hold classification until this test's awaitReady() is parked on the recovery condition.
+            while (!(LockSupport.getBlocker(waiter) instanceof Condition)) {
+                TimeUnit.MILLISECONDS.sleep(1);
+            }
+            throw classificationFailure;
+        });
         Connection first = connection();
         when(factory.createConnection()).thenReturn(first).thenThrow(unreadable);
         try (var manager = manager(factory, policy())) {
