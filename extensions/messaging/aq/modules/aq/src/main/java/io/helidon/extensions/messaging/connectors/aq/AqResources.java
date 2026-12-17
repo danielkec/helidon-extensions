@@ -57,7 +57,7 @@ final class AqResources implements AutoCloseable {
     private boolean started;
     private boolean closed;
     private boolean initializationFinished;
-    private int closingConnections;
+    private boolean closingConnection;
     private Throwable closeFailure;
     private volatile Session session;
     private volatile MessageConsumer consumer;
@@ -68,12 +68,12 @@ final class AqResources implements AutoCloseable {
         this.resolver = Objects.requireNonNull(resolver);
     }
 
-    void open(boolean incoming) {
-        open(incoming, incoming ? lock.newCondition() : null);
+    void open() {
+        open(config.incoming() ? lock.newCondition() : null);
     }
 
-    void openReplacement(boolean incoming) {
-        open(incoming, null);
+    void openReplacement() {
+        open(null);
     }
 
     Session session() {
@@ -174,7 +174,7 @@ final class AqResources implements AutoCloseable {
             closing = connection;
             connection = null;
             if (closing != null) {
-                closingConnections++;
+                closingConnection = true;
             }
             starting = initializationFinished ? null : initializer;
             if (!started) {
@@ -196,7 +196,7 @@ final class AqResources implements AutoCloseable {
         }
     }
 
-    private void open(boolean incoming, Condition activation) {
+    private void open(Condition activation) {
         long deadline = System.nanoTime() + TimeUnit.NANOSECONDS.convert(config.reconnect().connectTimeout());
         lock.lock();
         try {
@@ -207,7 +207,7 @@ final class AqResources implements AutoCloseable {
             this.activation = activation;
             initializer = Thread.ofVirtual()
                     .name("aq-start-" + config.channelName())
-                    .unstarted(() -> initialize(incoming));
+                    .unstarted(this::initialize);
             initializer.start();
         } finally {
             lock.unlock();
@@ -215,7 +215,7 @@ final class AqResources implements AutoCloseable {
         awaitReady(deadline);
     }
 
-    private void initialize(boolean incoming) {
+    private void initialize() {
         try {
             ConnectionFactory factory = resolver.resolve(config);
             if (isClosed()) {
@@ -242,7 +242,7 @@ final class AqResources implements AutoCloseable {
                 closeLate(createdSession);
                 return;
             }
-            if (incoming) {
+            if (config.incoming()) {
                 MessageConsumer createdConsumer = createConsumer(createdSession, destination);
                 if (isClosed()) {
                     closeLate(createdConsumer, createdSession);
@@ -330,7 +330,7 @@ final class AqResources implements AutoCloseable {
             if (accepted) {
                 connection = created;
             } else {
-                closingConnections++;
+                closingConnection = true;
             }
         } finally {
             lock.unlock();
@@ -442,7 +442,7 @@ final class AqResources implements AutoCloseable {
             } finally {
                 lock.lock();
                 try {
-                    closingConnections--;
+                    closingConnection = false;
                     if (failure != null) {
                         recordCloseFailure(failure);
                     }
@@ -478,7 +478,7 @@ final class AqResources implements AutoCloseable {
     }
 
     private void completeTermination() {
-        if (closed && initializationFinished && connection == null && closingConnections == 0) {
+        if (closed && initializationFinished && !closingConnection) {
             if (closeFailure == null) {
                 terminated.complete(null);
             } else {

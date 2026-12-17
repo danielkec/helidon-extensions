@@ -56,7 +56,7 @@ final class AqOutgoingChannel implements OutgoingChannel {
 
     AqOutgoingChannel(AqRuntimeConfig config, AqResourceResolver resolver) {
         this.config = Objects.requireNonNull(config);
-        this.resources = new AqResourceManager(config, resolver, false);
+        this.resources = new AqResourceManager(config, resolver);
     }
 
     @Override

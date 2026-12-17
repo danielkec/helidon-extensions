@@ -19,10 +19,12 @@ package io.helidon.extensions.messaging.connectors.aq;
 import java.sql.SQLRecoverableException;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 
 import javax.jms.Connection;
 import javax.jms.ConnectionFactory;
@@ -32,6 +34,7 @@ import javax.jms.MessageProducer;
 import javax.jms.Queue;
 import javax.jms.Session;
 
+import io.helidon.faulttolerance.Retry;
 import io.helidon.messaging.MessagingException;
 import io.helidon.service.registry.ServiceRegistry;
 
@@ -44,6 +47,7 @@ import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -53,6 +57,35 @@ import static org.mockito.Mockito.when;
 
 @Timeout(10)
 class AqResourceManagerTest {
+    @Test
+    void completedAttemptCannotRetireItsPublishedReplacement() throws Exception {
+        ConnectionFactory factory = mock(ConnectionFactory.class);
+        Connection first = connection();
+        Connection second = connection();
+        Connection third = connection();
+        when(factory.createConnection()).thenReturn(first, second, third);
+        var worker = new CompletableFuture<Thread>();
+        Retry retry = mock(Retry.class);
+        doAnswer(invocation -> {
+            Object result = invocation.<Supplier<?>>getArgument(0).get();
+            if (worker.complete(Thread.currentThread())) {
+                throw new IllegalStateException("retry callback failed after publication");
+            }
+            return result;
+        }).when(retry).invoke(any(Supplier.class));
+        try (var manager = manager(factory, AqReconnectConfig.builder(policy()).retry(retry).build())) {
+            AqResources original = manager.open();
+            assertThat(manager.reconnect(original, disconnected()), is(true));
+            worker.get().join();
+            AqResources replacement = manager.awaitReady();
+            assertThat(manager.reconnect(replacement, disconnected()), is(true));
+            assertThat(manager.awaitReady().session(), sameInstance(third.createSession(true, Session.SESSION_TRANSACTED)));
+            verify(first).close();
+            verify(second).close();
+        }
+        verify(third).close();
+    }
+
     @Test
     void testRecoveryReplacesGenerationAfterTransientOpenFailure() throws Exception {
         ConnectionFactory factory = mock(ConnectionFactory.class);
@@ -334,7 +367,7 @@ class AqResourceManagerTest {
         AqRuntimeConfig config = AqRuntimeConfig.outgoing(AqConnectorConfig.builder()
                 .name("aq").destination("ORDERS").connectionFactory(factory).reconnect(policy).buildPrototype(),
                 AqOutgoingConfig.builder().connector("aq").channelName("orders").build());
-        return new AqResourceManager(config, new AqResourceResolver(mock(ServiceRegistry.class)), false);
+        return new AqResourceManager(config, new AqResourceResolver(mock(ServiceRegistry.class)));
     }
 
     private static AqReconnectConfig policy() {

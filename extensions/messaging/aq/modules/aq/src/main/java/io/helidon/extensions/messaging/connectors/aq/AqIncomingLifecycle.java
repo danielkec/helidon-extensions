@@ -48,7 +48,7 @@ final class AqIncomingLifecycle {
         channelName = config.channelName();
         closeNanos = TimeUnit.NANOSECONDS.convert(config.closeTimeout());
         // Retry admission, generation publication and shutdown share the same lock.
-        resources = new AqResourceManager(config, resolver, true, lock);
+        resources = new AqResourceManager(config, resolver, lock);
     }
 
     boolean start() {
@@ -296,7 +296,7 @@ final class AqIncomingLifecycle {
 
     private void request(StopRequest request) {
         ConnectorDelivery cancel = null;
-        AqResources opening = null;
+        AqResources closing = null;
         lock.lock();
         try {
             if (phase == Phase.CLOSED || (request == StopRequest.DRAIN && stop != StopRequest.NONE)) {
@@ -307,28 +307,28 @@ final class AqIncomingLifecycle {
                 transition(Phase.CLOSED);
                 return;
             }
+            if (request == StopRequest.FORCE) {
+                closing = resources.shutdown(true);
+                cancel = delivery;
+            } else if (phase != Phase.CLOSING) {
+                closing = resources.stopAttempts();
+            }
             if (phase != Phase.CLOSING) {
-                opening = resources.stopAttempts();
                 if (source != Thread.currentThread() && !source.isInterrupted()
                         && (phase == Phase.RECEIVING || request == StopRequest.FORCE)) {
                     receiveInterrupted = phase == Phase.RECEIVING;
                     source.interrupt();
-                }
-                if (request == StopRequest.FORCE) {
-                    cancel = delivery;
                 }
             }
             changed.signalAll();
         } finally {
             lock.unlock();
         }
-        if (request == StopRequest.FORCE) {
-            resources.forceClose();
-            if (cancel != null) {
-                cancel.cancel();
-            }
-        } else if (opening != null) {
-            opening.forceClose();
+        if (closing != null) {
+            closing.forceClose();
+        }
+        if (cancel != null) {
+            cancel.cancel();
         }
     }
 

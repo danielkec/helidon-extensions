@@ -255,7 +255,7 @@ class AqTransformationTest {
         AqRuntimeConfig runtime = AqRuntimeConfig.incoming(connector,
                 AqIncomingConfig.builder().connector("aq").channelName("incoming").build());
         try (AqResourceManager manager = new AqResourceManager(runtime,
-                new AqResourceResolver(mock(ServiceRegistry.class)), true)) {
+                new AqResourceResolver(mock(ServiceRegistry.class)))) {
             manager.activate(manager.open());
             assertThat(manager.awaitReady().session(), sameInstance(client.session()));
         }
@@ -345,7 +345,7 @@ class AqTransformationTest {
 
     private static AqResourceManager manager(AqConnectorConfig connector, AqOutgoingConfig outgoing) {
         return new AqResourceManager(AqRuntimeConfig.outgoing(connector, outgoing),
-                                     new AqResourceResolver(mock(ServiceRegistry.class)), false);
+                                     new AqResourceResolver(mock(ServiceRegistry.class)));
     }
 
     private record Client(Connection connection, Session session, MessageProducer producer) {

@@ -331,7 +331,7 @@ class AqJndiDestinationTest {
         AqRuntimeConfig config = AqRuntimeConfig.outgoing(AqConnectorConfig.builder().name("aq").connectionFactory(factory)
                 .jndi(jndi).destinationType(type).reconnect(policy).closeTimeout(Duration.ofSeconds(2)).buildPrototype(),
                 AqOutgoingConfig.builder().connector("aq").channelName("orders").build());
-        return new AqResourceManager(config, new AqResourceResolver(mock(ServiceRegistry.class)), false);
+        return new AqResourceManager(config, new AqResourceResolver(mock(ServiceRegistry.class)));
     }
 
     private static AqReconnectConfig policy() {

@@ -87,7 +87,7 @@ class AqTransportLifecycleTest {
         });
         AqResources resources = new AqResources(config(factory, true), resolver());
         FutureTask<MessagingException> start = new FutureTask<>(
-                () -> assertThrows(MessagingException.class, () -> resources.open(true)));
+                () -> assertThrows(MessagingException.class, resources::open));
         Thread starter = Thread.ofVirtual().start(start);
         try {
             assertThat(creating.await(2, TimeUnit.SECONDS), is(true));
@@ -121,7 +121,7 @@ class AqTransportLifecycleTest {
                 .closeTimeout(Duration.ofMillis(100))
                 .buildPrototype(), channelConfig());
         AqResources resources = new AqResources(config, resolver());
-        resources.open(true);
+        resources.open();
         try {
             resources.forceClose();
             assertThat(closing.await(2, TimeUnit.SECONDS), is(true));
@@ -337,7 +337,7 @@ class AqTransportLifecycleTest {
         }).when(client.connection()).close();
         AqResources resources = new AqResources(config(client.factory(), true), resolver());
         FutureTask<MessagingException> start = new FutureTask<>(
-                () -> assertThrows(MessagingException.class, () -> resources.open(true)));
+                () -> assertThrows(MessagingException.class, resources::open));
         Thread starter = Thread.ofVirtual().start(start);
         try {
             assertThat(creating.await(2, TimeUnit.SECONDS), is(true));
@@ -430,7 +430,7 @@ class AqTransportLifecycleTest {
         doThrow(failure).when(client.consumer()).close();
         AqResources resources = new AqResources(config(client.factory(), true), resolver());
         FutureTask<MessagingException> start = new FutureTask<>(
-                () -> assertThrows(MessagingException.class, () -> resources.open(true)));
+                () -> assertThrows(MessagingException.class, resources::open));
         Thread starter = Thread.ofVirtual().start(start);
         MessagingException cleanupFailure;
         try {
@@ -514,7 +514,7 @@ class AqTransportLifecycleTest {
                 .destination("ORDERS")
                 .closeTimeout(Duration.ofMinutes(1))
                 .buildPrototype(), AqOutgoingConfig.builder().connector("aq").channelName("orders").build());
-        try (var manager = new AqResourceManager(config, resolver(), false);
+        try (var manager = new AqResourceManager(config, resolver());
              var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var laterClose = new FutureTask<Void>(manager::close, null);
             try {

@@ -18,7 +18,6 @@ package io.helidon.extensions.messaging.connectors.aq;
 
 import java.time.Duration;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -26,6 +25,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 import io.helidon.messaging.MessagingException;
 
@@ -37,30 +37,24 @@ final class AqResourceManager implements AutoCloseable {
 
     private final AqRuntimeConfig config;
     private final AqResourceResolver resolver;
-    private final boolean incoming;
     private final ReentrantLock lock;
     private final Condition changed;
     private final Set<Thread> recoveryWorkers = new LinkedHashSet<>();
     private final CompletableFuture<Void> recoveryStopped = new CompletableFuture<>();
 
-    private AqResources current;
+    // A replacement may take ownership only after the previous generation has finished cleanup.
+    private AqResources generation;
+    private State state = State.NEW;
     private long publishedAt;
-    private AqResources opening;
-    private AqResources retiring;
     private Throwable failure;
-    private boolean terminal;
-    private boolean started;
-    private boolean stopped;
-    private boolean closed;
 
-    AqResourceManager(AqRuntimeConfig config, AqResourceResolver resolver, boolean incoming) {
-        this(config, resolver, incoming, new ReentrantLock());
+    AqResourceManager(AqRuntimeConfig config, AqResourceResolver resolver) {
+        this(config, resolver, new ReentrantLock());
     }
 
-    AqResourceManager(AqRuntimeConfig config, AqResourceResolver resolver, boolean incoming, ReentrantLock lock) {
+    AqResourceManager(AqRuntimeConfig config, AqResourceResolver resolver, ReentrantLock lock) {
         this.config = Objects.requireNonNull(config);
         this.resolver = Objects.requireNonNull(resolver);
-        this.incoming = incoming;
         this.lock = lock;
         this.changed = lock.newCondition();
     }
@@ -69,25 +63,23 @@ final class AqResourceManager implements AutoCloseable {
         AqResources resources;
         lock.lock();
         try {
-            if (started || stopped || closed) {
+            if (state != State.NEW) {
                 throw new MessagingException("AQ channel cannot be started more than once or after closing");
             }
-            started = true;
-            resources = new AqResources(config, resolver);
-            opening = resources;
+            resources = beginOpening();
         } finally {
             lock.unlock();
         }
         try {
-            resources.open(incoming);
-            if (!incoming && !publish(resources)) {
+            resources.open();
+            if (!config.incoming() && !publish(resources)) {
                 throw new MessagingException("AQ channel closed during startup");
             }
             return resources;
         } catch (Throwable e) {
             // A concurrent drain may already have cancelled the attempt. Only force re-signals the worker.
             resources.closeAsync();
-            recordFailure(e, true);
+            fail(resources, e);
             throw e;
         }
     }
@@ -110,20 +102,20 @@ final class AqResourceManager implements AutoCloseable {
         try {
             long remaining = timeout == null ? 0 : budget - (System.nanoTime() - startedAt);
             while (true) {
-                if (stopped || closed) {
+                if (state == State.STOPPED) {
                     if (timeout == null) {
                         return null;
                     }
                     throw new MessagingException("AQ channel recovery has stopped");
                 }
-                if (current != null) {
+                if (state == State.READY) {
                     // A waiter can reacquire the lock after a late replacement has already been published.
                     if (timeout != null && publishedAt - startedAt > budget) {
                         throw new MessagingException("Timed out waiting for AQ connection recovery");
                     }
-                    return current;
+                    return generation;
                 }
-                if (!started || terminal) {
+                if (state == State.NEW || state == State.FAILED) {
                     throw new MessagingException("AQ channel connection is unavailable", failure);
                 }
                 try {
@@ -148,7 +140,7 @@ final class AqResourceManager implements AutoCloseable {
     boolean current(AqResources generation) {
         lock.lock();
         try {
-            return !stopped && !closed && current == generation;
+            return state == State.READY && this.generation == generation;
         } finally {
             lock.unlock();
         }
@@ -165,21 +157,18 @@ final class AqResourceManager implements AutoCloseable {
     boolean startRecovery(AqResources failed, Throwable cause) {
         lock.lock();
         try {
-            if (stopped || closed || terminal) {
+            if (state == State.STOPPED || state == State.NEW || state == State.FAILED) {
                 return false;
             }
-            if (current != failed && opening != failed) {
-                return started && (current != null || !recoveryWorkers.isEmpty());
+            if (generation != failed || state == State.RETIRING) {
+                return true;
             }
             failure = cause;
-            current = null;
-            opening = null;
-            retiring = failed;
+            state = State.RETIRING;
             failed.forceClose();
-            Thread recovery = Thread.ofVirtual().name("aq-reconnect-" + config.channelName()).unstarted(this::recover);
+            var attempt = new Recovery(failed);
+            Thread recovery = Thread.ofVirtual().name("aq-reconnect-" + config.channelName()).unstarted(attempt::run);
             recoveryWorkers.add(recovery);
-            LOGGER.log(System.Logger.Level.WARNING, "AQ channel {0} lost its provider connection; reconnecting",
-                       config.channelName());
             recovery.start();
             changed.signalAll();
             return true;
@@ -198,9 +187,8 @@ final class AqResourceManager implements AutoCloseable {
     AqResources stopAttempts() {
         lock.lock();
         try {
-            stopped = true;
-            recoveryWorkers.forEach(Thread::interrupt);
-            changed.signalAll();
+            AqResources opening = state == State.OPENING ? generation : null;
+            stop(false);
             return opening;
         } finally {
             lock.unlock();
@@ -208,18 +196,16 @@ final class AqResourceManager implements AutoCloseable {
     }
 
     void forceClose() {
-        for (AqResources resources : shutdown()) {
-            resources.forceClose();
+        AqResources closing = shutdown(true);
+        if (closing != null) {
+            closing.forceClose();
         }
     }
 
     CompletionStage<Throwable> closeAsync() {
-        List<AqResources> closing = shutdown();
-        CompletionStage<Throwable> done = recoveryStopped.thenApply(_ -> null);
-        for (AqResources resources : closing) {
-            done = done.thenCombine(resources.closeAsync(), AqResourceManager::combineFailures);
-        }
-        return done;
+        AqResources closing = shutdown(false);
+        return closing == null ? recoveryStopped.thenApply(_ -> null)
+                : closing.closeAsync().thenCombine(recoveryStopped, (failure, _) -> failure);
     }
 
     @Override
@@ -228,160 +214,48 @@ final class AqResourceManager implements AutoCloseable {
     }
 
     void closeUntil(long deadline) {
-        List<AqResources> closing = shutdown();
-        closing.forEach(AqResources::forceClose);
-        MessagingException closeFailure = null;
-        for (AqResources resources : closing) {
-            try {
-                resources.awaitClose(deadline);
-            } catch (MessagingException e) {
-                if (closeFailure == null) {
-                    closeFailure = e;
-                } else {
-                    closeFailure.addSuppressed(e);
-                }
-            }
-        }
-        if (closeFailure != null) {
-            throw closeFailure;
+        AqResources closing = shutdown(false);
+        if (closing != null) {
+            closing.forceClose();
+            closing.awaitClose(deadline);
         }
     }
 
-    private static Throwable combineFailures(Throwable first, Throwable next) {
-        if (first == null) {
-            return next;
-        }
-        if (next != null && first != next) {
-            first.addSuppressed(next);
-        }
-        return first;
-    }
-
-    private void recover() {
-        try {
-            config.reconnect().retry().invoke(this::recoverAttempt);
-        } catch (RuntimeException e) {
-            lock.lock();
-            try {
-                if (!stopped && !closed) {
-                    failure = e;
-                    terminal = true;
-                    changed.signalAll();
-                    LOGGER.log(System.Logger.Level.ERROR,
-                               "AQ channel " + config.channelName() + " connection recovery stopped", e);
-                }
-            } finally {
-                lock.unlock();
-            }
-        } finally {
-            lock.lock();
-            try {
-                recoveryWorkers.remove(Thread.currentThread());
-                if (closed && recoveryWorkers.isEmpty()) {
-                    recoveryStopped.complete(null);
-                }
-            } finally {
-                lock.unlock();
-            }
-        }
-    }
-
-    private boolean recoverAttempt() {
-        try {
-            if (!cleanupRetired()) {
-                return false;
-            }
-        } catch (MessagingException e) {
-            recordFailure(e, true);
-            return false;
-        }
-        AqResources resources = nextAttempt();
-        if (resources == null) {
-            return false;
-        }
-        try {
-            resources.openReplacement(incoming);
-            if (publish(resources)) {
-                LOGGER.log(System.Logger.Level.INFO, "AQ channel {0} reconnected", config.channelName());
-                return true;
-            }
-            resources.forceClose();
-            return false;
-        } catch (Throwable e) {
-            resources.forceClose();
-            boolean recoverable = AqReconnectSupport.recoverable(e);
-            lock.lock();
-            try {
-                retiring = resources;
-                opening = null;
-                failure = e;
-                terminal = !recoverable;
-                changed.signalAll();
-                if (stopped || closed || terminal) {
-                    if (terminal && !stopped && !closed) {
-                        LOGGER.log(System.Logger.Level.ERROR,
-                                   "AQ channel " + config.channelName()
-                                           + " connection recovery stopped after a nonrecoverable failure", e);
-                    }
-                    return false;
-                }
-            } finally {
-                lock.unlock();
-            }
-            throw new MessagingException("AQ connection recovery attempt failed", e);
-        }
-    }
-
-    private boolean cleanupRetired() {
-        AqResources resources;
+    AqResources shutdown(boolean force) {
         lock.lock();
         try {
-            if (stopped || closed) {
-                return false;
-            }
-            resources = retiring;
-        } finally {
-            lock.unlock();
-        }
-        if (resources != null) {
-            // Do not accumulate initializer threads if a provider ignores interruption or connection timeouts.
-            resources.awaitCleanup();
-        }
-        lock.lock();
-        try {
-            if (stopped || closed) {
-                return false;
-            }
-            retiring = null;
-            return true;
+            stop(force);
+            return generation;
         } finally {
             lock.unlock();
         }
     }
 
-    private AqResources nextAttempt() {
-        lock.lock();
-        try {
-            if (stopped || closed) {
-                return null;
+    private void stop(boolean force) {
+        if (state != State.STOPPED || force) {
+            state = State.STOPPED;
+            recoveryWorkers.forEach(Thread::interrupt);
+            changed.signalAll();
+            if (recoveryWorkers.isEmpty()) {
+                recoveryStopped.complete(null);
             }
-            opening = new AqResources(config, resolver);
-            return opening;
-        } finally {
-            lock.unlock();
         }
+    }
+
+    private AqResources beginOpening() {
+        generation = new AqResources(config, resolver);
+        state = State.OPENING;
+        return generation;
     }
 
     private boolean publish(AqResources resources) {
         lock.lock();
         try {
-            if (stopped || closed) {
+            if (state != State.OPENING || generation != resources) {
                 return false;
             }
-            current = resources;
             publishedAt = System.nanoTime();
-            opening = null;
-            retiring = null;
+            state = State.READY;
             failure = null;
             changed.signalAll();
             return true;
@@ -390,40 +264,119 @@ final class AqResourceManager implements AutoCloseable {
         }
     }
 
-    private void recordFailure(Throwable cause, boolean fatal) {
+    private void fail(AqResources resources, Throwable cause) {
         lock.lock();
         try {
-            failure = cause;
-            terminal = fatal;
-            changed.signalAll();
+            if (generation == resources && (state == State.OPENING || state == State.RETIRING)) {
+                state = State.FAILED;
+                failure = cause;
+                changed.signalAll();
+            }
         } finally {
             lock.unlock();
         }
     }
 
-    private List<AqResources> shutdown() {
-        lock.lock();
-        try {
-            closed = true;
-            stopped = true;
-            recoveryWorkers.forEach(Thread::interrupt);
-            if (recoveryWorkers.isEmpty()) {
-                recoveryStopped.complete(null);
+    private enum State {
+        NEW, OPENING, READY, RETIRING, FAILED, STOPPED
+    }
+
+    // Retry owns scheduling. Each invocation may replace only the generation retired by this recovery.
+    private final class Recovery implements Supplier<Boolean> {
+        private AqResources retiring;
+
+        private Recovery(AqResources retiring) {
+            this.retiring = retiring;
+        }
+
+        @Override
+        public Boolean get() {
+            AqResources replacement = nextAttempt();
+            if (replacement == null) {
+                return false;
             }
-            changed.signalAll();
-            LinkedHashSet<AqResources> resources = new LinkedHashSet<>();
-            if (current != null) {
-                resources.add(current);
+            try {
+                replacement.openReplacement();
+            } catch (Throwable e) {
+                replacement.forceClose();
+                boolean recoverable = AqReconnectSupport.recoverable(e);
+                lock.lock();
+                try {
+                    if (state != State.OPENING || generation != replacement) {
+                        return false;
+                    }
+                    failure = e;
+                    state = recoverable ? State.RETIRING : State.FAILED;
+                    retiring = replacement;
+                    changed.signalAll();
+                } finally {
+                    lock.unlock();
+                }
+                if (!recoverable) {
+                    return false;
+                }
+                throw new MessagingException("AQ connection recovery attempt failed", e);
             }
-            if (opening != null) {
-                resources.add(opening);
+            if (publish(replacement)) {
+                return true;
             }
-            if (retiring != null) {
-                resources.add(retiring);
+            replacement.forceClose();
+            return false;
+        }
+
+        private AqResources nextAttempt() {
+            // A provider can ignore cancellation. Never overlap it with a new connection attempt.
+            AqResources previous = retiring;
+            try {
+                previous.awaitCleanup();
+            } catch (MessagingException e) {
+                fail(previous, e);
+                return null;
             }
-            return List.copyOf(resources);
-        } finally {
-            lock.unlock();
+            lock.lock();
+            try {
+                if (state != State.RETIRING || generation != previous) {
+                    return null;
+                }
+                return beginOpening();
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private void run() {
+            boolean recovered = false;
+            Throwable terminalFailure = null;
+            try {
+                // A slow logging provider must not block recovery or its cancellation.
+                String channel = config.channelName();
+                Thread.ofVirtual().name("aq-reconnect-report-" + channel).inheritInheritableThreadLocals(false)
+                        .start(() -> LOGGER.log(System.Logger.Level.WARNING,
+                                                "AQ channel {0} lost its provider connection; reconnecting", channel));
+                recovered = Boolean.TRUE.equals(config.reconnect().retry().invoke(this));
+            } catch (RuntimeException e) {
+                fail(retiring, e);
+            } finally {
+                lock.lock();
+                try {
+                    if (state == State.FAILED && generation == retiring) {
+                        terminalFailure = failure;
+                    }
+                    recoveryWorkers.remove(Thread.currentThread());
+                    if (state == State.STOPPED && recoveryWorkers.isEmpty()) {
+                        recoveryStopped.complete(null);
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            }
+            // Logging is outside both the retry decision and shutdown's worker barrier.
+            if (terminalFailure != null) {
+                LOGGER.log(System.Logger.Level.ERROR,
+                           "AQ channel " + config.channelName() + " connection recovery stopped", terminalFailure);
+            } else if (recovered) {
+                LOGGER.log(System.Logger.Level.INFO, "AQ channel {0} reconnected", config.channelName());
+            }
         }
     }
 }
