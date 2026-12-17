@@ -161,6 +161,9 @@ class AqDrainTest {
         order.verify(client.session()).commit();
         order.verify(reservation).close();
         order.verify(client.connection()).close();
+        verify(reservation).start(any(MessageBatch.class));
+        verify(client.session()).commit();
+        verify(reservation).close();
         verify(client.session(), never()).rollback();
         verify(client.consumer(), never()).close();
         verify(client.consumer()).receive(30_000);
