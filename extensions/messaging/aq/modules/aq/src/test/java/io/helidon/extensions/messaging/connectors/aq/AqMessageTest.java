@@ -77,6 +77,26 @@ class AqMessageTest {
     }
 
     @Test
+    void reusingBuilderPreservesOutgoingMetadata() {
+        var recipient = AqRecipient.builder().name("DELIVERY").build();
+        var recipients = new ArrayList<>(List.of(recipient));
+        var builder = AqMessage.builder("body").recipients(recipients)
+                .correlationId("order-1").type("order").replyTo("REPLIES").replyToType(AqDestinationType.TOPIC);
+        var first = builder.build();
+        recipients.clear();
+        var second = builder.recipients(recipients).correlationId("order-2").type("update")
+                .replyTo("OTHER").replyToType(AqDestinationType.QUEUE).build();
+
+        assertThat(first.recipients(), is(List.of(recipient)));
+        assertThat(first.correlationId().orElseThrow(), is("order-1"));
+        assertThat(first.type().orElseThrow(), is("order"));
+        assertThat(first.replyTo().orElseThrow(), is("REPLIES"));
+        assertThat(first.replyToType(), is(AqDestinationType.TOPIC));
+        assertThat(second.recipients().isEmpty(), is(true));
+        assertThrows(IllegalArgumentException.class, () -> builder.replyToAgent(recipient).build());
+    }
+
+    @Test
     void dedicatedMapFactoriesSnapshotArbitraryMapImplementations() {
         class ApplicationMap extends LinkedHashMap<String, byte[]> {
             private static final long serialVersionUID = 1L;

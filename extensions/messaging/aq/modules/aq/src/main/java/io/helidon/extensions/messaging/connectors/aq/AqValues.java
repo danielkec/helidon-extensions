@@ -141,7 +141,7 @@ final class AqValues {
 
     static Map<String, Object> properties(Map<String, Object> properties) {
         Map<String, Object> result = new LinkedHashMap<>();
-        properties.forEach((name, value) -> result.put(propertyName(name), property(name, value)));
+        properties.forEach((name, value) -> result.put(name, property(name, value)));
         return Collections.unmodifiableMap(result);
     }
 

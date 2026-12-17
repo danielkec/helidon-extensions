@@ -136,6 +136,8 @@ class AqMessageMapperTest {
                 .type("order")
                 .replyTo("APP.REPLIES")
                 .putProperty("count", (short) 2)
+                .putProperty("JMSXGroupID", "orders")
+                .putProperty("JMSXGroupSeq", 3)
                 .build();
 
         assertThat(AqMessageMapper.toNative(session, message, config(AqPayloadType.JMS, false)), sameInstance(nativeMessage));
@@ -143,6 +145,8 @@ class AqMessageMapperTest {
         verify(nativeMessage).setJMSType("order");
         verify(nativeMessage).setJMSReplyTo(replyTo);
         verify(nativeMessage).setObjectProperty("count", (short) 2);
+        verify(nativeMessage).setStringProperty("JMSXGroupID", "orders");
+        verify(nativeMessage).setIntProperty("JMSXGroupSeq", 3);
     }
 
     @Test
@@ -516,13 +520,20 @@ class AqMessageMapperTest {
         TextMessage outgoing = mock(TextMessage.class);
         when(session.createTextMessage("body")).thenReturn(outgoing);
         AqMessage<String> source = AqMessage.builder("body").correlationId("order-1")
-                .putProperty("count", (short) 2).build();
+                .putProperty("count", (short) 2)
+                .putProperty("JMSXGroupID", "deliveries")
+                .putProperty("JMSXGroupSeq", 3)
+                .putProperty(DeadLetterMessage.SOURCE_CHANNEL_HEADER, "previous")
+                .build();
         DeadLetterMessage<String> deadLetter = DeadLetterMessage.create(source, "orders", 2,
                                                                        new IllegalStateException("private detail"));
         AqMessageMapper.toNative(session, deadLetter, config(AqPayloadType.JMS, false));
         verify(outgoing).setJMSCorrelationID("order-1");
         verify(outgoing).setObjectProperty("count", (short) 2);
+        verify(outgoing).setStringProperty("JMSXGroupID", "deliveries");
+        verify(outgoing).setIntProperty("JMSXGroupSeq", 3);
         verify(outgoing).setObjectProperty(DeadLetterMessage.SOURCE_CHANNEL_HEADER, "orders");
+        verify(outgoing, never()).setObjectProperty(DeadLetterMessage.SOURCE_CHANNEL_HEADER, "previous");
         verify(outgoing, never()).setObjectProperty(eq(DeadLetterMessage.FAILURE_MESSAGE_METADATA), any());
     }
 

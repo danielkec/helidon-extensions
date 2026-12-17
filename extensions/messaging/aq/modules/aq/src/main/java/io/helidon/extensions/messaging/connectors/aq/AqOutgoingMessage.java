@@ -45,12 +45,6 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
     private final Map<String, Object> properties;
     private final MessageHeaders headers;
     private final MessageMetadata localMetadata;
-    private final List<AqRecipient> recipients;
-    private final Optional<String> correlationId;
-    private final Optional<String> type;
-    private final Optional<String> replyTo;
-    private final Optional<AqRecipient> replyToAgent;
-    private final AqDestinationType replyToType;
 
     private AqOutgoingMessage(AqMessageConfig<T> config) {
         this.prototype = Objects.requireNonNull(config);
@@ -65,15 +59,9 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
         MessageMetadata.Builder metadata = MessageMetadata.builder();
         config.localMetadata().forEach(metadata::set);
         this.localMetadata = metadata.build();
-        this.recipients = List.copyOf(config.recipients());
-        this.correlationId = config.correlationId();
-        this.type = config.type();
-        this.replyTo = config.replyTo();
-        this.replyToAgent = config.replyToAgent();
-        if (replyTo.isPresent() && replyToAgent.isPresent()) {
+        if (config.replyTo().isPresent() && config.replyToAgent().isPresent()) {
             throw new IllegalArgumentException("AQ reply-to destination and reply-to agent are mutually exclusive");
         }
-        this.replyToType = config.replyToType();
     }
 
     /**
@@ -155,27 +143,27 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
 
     @Override
     public Optional<String> correlationId() {
-        return correlationId;
+        return prototype.correlationId();
     }
 
     @Override
     public Optional<String> type() {
-        return type;
+        return prototype.type();
     }
 
     @Override
     public Optional<String> replyTo() {
-        return replyTo;
+        return prototype.replyTo();
     }
 
     @Override
     public Optional<AqRecipient> replyToAgent() {
-        return replyToAgent;
+        return prototype.replyToAgent();
     }
 
     @Override
     public AqDestinationType replyToType() {
-        return replyToType;
+        return prototype.replyToType();
     }
 
     @Override
@@ -224,6 +212,6 @@ public final class AqOutgoingMessage<T> implements AqMessage<T>, RuntimeType.Api
      * @return recipients, or an empty list to use the destination's default routing
      */
     public List<AqRecipient> recipients() {
-        return recipients;
+        return prototype.recipients();
     }
 }

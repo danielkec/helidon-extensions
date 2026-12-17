@@ -119,14 +119,7 @@ final class AqMessageMapper {
                 }
             }
             Message<?> propertySource = config.payloadType() == AqPayloadType.JMS ? message : original;
-            Map<String, Object> properties = portableProperties(propertySource);
-            if (aq != null) {
-                aq.properties().forEach((name, value) -> {
-                    if (Objects.equals(aq.headers().last(name), propertySource.headers().last(name))) {
-                        properties.put(name, value);
-                    }
-                });
-            }
+            Map<String, Object> properties = properties(propertySource, aq);
             if (!properties.isEmpty()) {
                 requireJmsHeaders(result);
                 for (Map.Entry<String, Object> entry : properties.entrySet()) {
@@ -319,7 +312,10 @@ final class AqMessageMapper {
         return session.createObjectMessage(serializable);
     }
 
-    private static Map<String, Object> portableProperties(Message<?> message) {
+    private static Map<String, Object> properties(Message<?> message, AqMessage<?> original) {
+        if (message == original) {
+            return original.properties();
+        }
         Map<String, Object> result = new LinkedHashMap<>();
         for (MessageHeader header : message.headers()) {
             String name = AqValues.propertyName(header.name());
@@ -327,6 +323,14 @@ final class AqMessageMapper {
                 throw new MessagingException("AQ properties do not support duplicate header: " + name);
             }
             result.put(name, portableProperty(name, header.value()));
+        }
+        if (original != null) {
+            // JMS dead letters can replace headers. Preserve native types only for unchanged values.
+            original.properties().forEach((name, value) -> {
+                if (Objects.equals(original.headers().last(name), message.headers().last(name))) {
+                    result.put(name, value);
+                }
+            });
         }
         return result;
     }
