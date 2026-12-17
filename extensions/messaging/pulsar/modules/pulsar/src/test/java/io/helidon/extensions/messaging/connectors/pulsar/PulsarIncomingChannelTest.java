@@ -662,6 +662,8 @@ class PulsarIncomingChannelTest {
             assertThat(source.acknowledged.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), is(true));
             connector.drain();
             owner.join(WAIT.toMillis());
+            assertThat(owner.isAlive(), is(false));
+            assertThat("consumer resumed without a reservation", source.resumedWithoutReservation.get(), is(false));
             assertThat(source.receivedAfterReservation.get(), is(true));
             assertThat(failure.get(), nullValue());
         } finally {
@@ -1509,6 +1511,7 @@ class PulsarIncomingChannelTest {
         private final AtomicInteger clientCloseCalls = new AtomicInteger();
         private final AtomicInteger shutdownCalls = new AtomicInteger();
         private final AtomicBoolean receivedAfterReservation = new AtomicBoolean();
+        private final AtomicBoolean resumedWithoutReservation = new AtomicBoolean();
         private final AtomicBoolean durable = new AtomicBoolean();
         private final AtomicBoolean startedPaused = new AtomicBoolean();
         private final AtomicBoolean ackReceipts = new AtomicBoolean();
@@ -1670,6 +1673,9 @@ class PulsarIncomingChannelTest {
                 yield null;
             }
             case "resume" -> {
+                if (!reserved.get()) {
+                    resumedWithoutReservation.set(true);
+                }
                 paused.set(false);
                 yield null;
             }
