@@ -18,12 +18,12 @@ package io.helidon.extensions.messaging.connectors.pulsar;
 
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -297,6 +297,39 @@ class PulsarIncomingChannelTest {
     }
 
     @Test
+    void acknowledgesMessageAfterDecodingFailsWithoutReadingPayloadAgain() throws Exception {
+        TestContext context = new TestContext(false);
+        RuntimeException decodingFailure = new IllegalArgumentException("cannot decode payload");
+        AtomicInteger valueReads = new AtomicInteger();
+        Message<Object> message = PulsarTestSupport.nativeMessage("invalid", 7);
+        @SuppressWarnings("unchecked")
+        Message<Object> undecodable = PulsarTestSupport.proxy(Message.class, (_, method, args) -> {
+            if (method.getName().equals("getValue")) {
+                valueReads.incrementAndGet();
+                throw decodingFailure;
+            }
+            return method.invoke(message, args);
+        });
+        FakeSource source = new FakeSource(undecodable, context.reserved);
+        IncomingChannel connector = new PulsarIncomingChannel(_ -> source.client())
+                .createIncomingChannel(commonConfig(), config(1024));
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread owner = Thread.ofVirtual().start(() -> run(connector, context, failure));
+
+        try {
+            assertThat(source.acknowledged.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), is(true));
+            connector.drain();
+            owner.join(WAIT.toMillis());
+            assertThat(failure.get(), nullValue());
+            assertThat(mappingFailure(context, 0), sameInstance(decodingFailure));
+            assertThat(valueReads.get(), is(1));
+        } finally {
+            connector.forceClose();
+            owner.join(WAIT.toMillis());
+        }
+    }
+
+    @Test
     void metadataSnapshotFailureStillUsesStartFailedWithBodylessFallback() throws Exception {
         TestContext context = new TestContext(false);
         RuntimeException metadataFailure = new IllegalStateException("metadata unavailable");
@@ -543,7 +576,7 @@ class PulsarIncomingChannelTest {
         TestContext context = new TestContext(false, true);
         FakeSource source = batchSource(context, "first", "second", "third");
         CompletableFuture<Void> pendingAck = new CompletableFuture<>();
-        source.ackResults.put("second", pendingAck);
+        source.ackResults.put(source.batch.get(1), pendingAck);
         IncomingChannel connector = new PulsarIncomingChannel(_ -> source.client())
                 .createIncomingChannel(commonConfig(), config(1024));
         AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -563,7 +596,7 @@ class PulsarIncomingChannelTest {
 
             context.allowDelivery.countDown();
             assertThat(source.acknowledged.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), is(true));
-            assertThat(List.copyOf(source.acknowledgedPayloads), is(List.of("first", "second", "third")));
+            source.assertSettled(source.acknowledgedMessages, 0, 1, 2);
             assertThat(source.receiveCalls.get(), is(1));
             assertThat(context.deliveryCloses.get(), is(0));
             connector.drain();
@@ -676,7 +709,7 @@ class PulsarIncomingChannelTest {
             assertThat(context.started.get(), is(0));
             assertThat(context.failedStarts.get(), is(0));
             assertThat(source.acks.get(), is(0));
-            assertThat(List.copyOf(source.negativelyAcknowledgedPayloads), is(List.of("first", "second", "third")));
+            source.assertSettled(source.negativelyAcknowledgedMessages, 0, 1, 2);
             assertThat(context.reservationCloses.get(), is(1));
         } finally {
             connector.forceClose();
@@ -766,8 +799,8 @@ class PulsarIncomingChannelTest {
         try {
             assertThat(owner.isAlive(), is(false));
             assertThat(failure.get(), sameInstance(context.terminalFailure.get()));
-            assertThat(List.copyOf(source.acknowledgedPayloads), is(List.of("success")));
-            assertThat(List.copyOf(source.negativelyAcknowledgedPayloads), is(List.of("failed", "deferred", "uncertain")));
+            source.assertSettled(source.acknowledgedMessages, 0);
+            source.assertSettled(source.negativelyAcknowledgedMessages, 1, 2, 3);
             assertThat(context.deliveryCloses.get(), is(1));
             assertThat(source.receiveCalls.get(), is(1));
         } finally {
@@ -781,7 +814,7 @@ class PulsarIncomingChannelTest {
         TestContext context = new TestContext(true);
         FakeSource source = batchSource(context, "first", "second", "third");
         IllegalStateException nackFailure = new IllegalStateException("first nack failed");
-        source.nackFailures.put("first", nackFailure);
+        source.nackFailures.put(source.batch.get(0), nackFailure);
         IncomingChannel connector = new PulsarIncomingChannel(_ -> source.client())
                 .createIncomingChannel(commonConfig(), config(1024));
         AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -792,7 +825,7 @@ class PulsarIncomingChannelTest {
             assertThat(owner.isAlive(), is(false));
             assertThat(failure.get(), sameInstance(context.terminalFailure.get()));
             assertThat(containsFailure(failure.get(), nackFailure), is(true));
-            assertThat(List.copyOf(source.negativelyAcknowledgedPayloads), is(List.of("first", "second", "third")));
+            source.assertSettled(source.negativelyAcknowledgedMessages, 0, 1, 2);
             assertThat(source.acks.get(), is(0));
             assertThat(context.deliveryCloses.get(), is(1));
         } finally {
@@ -814,8 +847,8 @@ class PulsarIncomingChannelTest {
         FakeSource source = batchSource(context, "first", "second", "third", "fourth");
         IllegalStateException ackFailure = new IllegalStateException("first receipt failed");
         IllegalStateException nackFailure = new IllegalStateException("second nack failed");
-        source.ackResults.put("first", CompletableFuture.failedFuture(ackFailure));
-        source.nackFailures.put("second", nackFailure);
+        source.ackResults.put(source.batch.get(0), CompletableFuture.failedFuture(ackFailure));
+        source.nackFailures.put(source.batch.get(1), nackFailure);
         IncomingChannel connector = new PulsarIncomingChannel(_ -> source.client())
                 .createIncomingChannel(commonConfig(), config(1024));
         AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -827,8 +860,8 @@ class PulsarIncomingChannelTest {
             assertThat(failure.get(), sameInstance(context.terminalFailure.get()));
             assertThat(containsFailure(failure.get(), ackFailure), is(true));
             assertThat(containsFailure(failure.get(), nackFailure), is(true));
-            assertThat(List.copyOf(source.acknowledgedPayloads), is(List.of("first", "third")));
-            assertThat(List.copyOf(source.negativelyAcknowledgedPayloads), is(List.of("second", "fourth")));
+            source.assertSettled(source.acknowledgedMessages, 0, 2);
+            source.assertSettled(source.negativelyAcknowledgedMessages, 1, 3);
             assertThat(context.deliveryCloses.get(), is(1));
             assertThat(source.receiveCalls.get(), is(1));
         } finally {
@@ -840,9 +873,11 @@ class PulsarIncomingChannelTest {
     @Test
     void acknowledgmentFailureDoesNotSkipLaterAcknowledgmentsOrAcquireAnotherBatch() throws Exception {
         TestContext context = new TestContext(false);
-        FakeSource source = batchSource(context, "first", "second", "third");
+        FakeSource source = batchSource(context, "same", "same", "third");
         IllegalStateException ackFailure = new IllegalStateException("first ack failed");
-        source.ackFailures.put("first", ackFailure);
+        source.ackFailures.put(source.batch.get(0), ackFailure);
+        IllegalStateException secondFailure = new IllegalStateException("second receipt failed");
+        source.ackResults.put(source.batch.get(1), CompletableFuture.failedFuture(secondFailure));
         IncomingChannel connector = new PulsarIncomingChannel(_ -> source.client())
                 .createIncomingChannel(commonConfig(), config(1024));
         AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -852,7 +887,8 @@ class PulsarIncomingChannelTest {
         try {
             assertThat(owner.isAlive(), is(false));
             assertThat(containsFailure(failure.get(), ackFailure), is(true));
-            assertThat(List.copyOf(source.acknowledgedPayloads), is(List.of("first", "second", "third")));
+            assertThat(containsFailure(failure.get(), secondFailure), is(true));
+            source.assertSettled(source.acknowledgedMessages, 0, 1, 2);
             assertThat(source.receiveCalls.get(), is(1));
             assertThat(context.deliveryCloses.get(), is(1));
             assertThat(source.closed.get(), is(true));
@@ -868,8 +904,8 @@ class PulsarIncomingChannelTest {
         FakeSource source = batchSource(context, "first", "second");
         CompletableFuture<Void> firstAck = new CompletableFuture<>();
         CompletableFuture<Void> secondAck = new CompletableFuture<>();
-        source.ackResults.put("first", firstAck);
-        source.ackResults.put("second", secondAck);
+        source.ackResults.put(source.batch.get(0), firstAck);
+        source.ackResults.put(source.batch.get(1), secondAck);
         IncomingChannel connector = new PulsarIncomingChannel(_ -> source.client())
                 .createIncomingChannel(commonConfig(), configBuilder(PulsarSchemaType.STRING, 1024)
                         .settlementTimeout(Duration.ofSeconds(1))
@@ -912,7 +948,7 @@ class PulsarIncomingChannelTest {
             assertThat(context.started.get(), is(0));
             assertThat(context.failedStarts.get(), is(0));
             assertThat(source.acks.get(), is(0));
-            assertThat(List.copyOf(source.negativelyAcknowledgedPayloads), is(List.of("first", "second", "third")));
+            source.assertSettled(source.negativelyAcknowledgedMessages, 0, 1, 2);
             assertThat(context.reservationCloses.get(), is(1));
         } finally {
             connector.forceClose();
@@ -956,11 +992,10 @@ class PulsarIncomingChannelTest {
         CompletableFuture<Void> finishFirst = new CompletableFuture<>();
         ConcurrentLinkedQueue<String> mappingAttempts = new ConcurrentLinkedQueue<>();
         List<String> payloads = List.of("first", "second", "third");
-        source.batches.add(payloads.stream().map(payload -> {
+        source.enqueueBatch(payloads.stream().map(payload -> {
             Message<Object> message = PulsarTestSupport.nativeMessage(payload, payload.length());
             @SuppressWarnings("unchecked")
             Message<Object> observed = PulsarTestSupport.proxy(Message.class, (_, method, args) -> {
-                // Only mapping reads the payload size. The fake also reads the value during settlement.
                 if (method.getName().equals("size")) {
                     mappingAttempts.add(payload);
                 }
@@ -987,7 +1022,7 @@ class PulsarIncomingChannelTest {
             assertThat(context.started.get(), is(0));
             assertThat(context.failedStarts.get(), is(0));
             assertThat(context.reservationCloses.get(), is(1));
-            assertThat(List.copyOf(source.negativelyAcknowledgedPayloads), is(payloads));
+            source.assertSettled(source.negativelyAcknowledgedMessages, 0, 1, 2);
         } finally {
             finishFirst.complete(null);
             connector.forceClose();
@@ -1000,8 +1035,8 @@ class PulsarIncomingChannelTest {
         TestContext context = new TestContext(false);
         FakeSource source = batchSource(context, "first", "second");
         CompletableFuture<Void> ack = new CompletableFuture<>();
-        source.ackResults.put("first", ack);
-        source.ackResults.put("second", ack);
+        source.ackResults.put(source.batch.get(0), ack);
+        source.ackResults.put(source.batch.get(1), ack);
         IncomingChannel connector = new PulsarIncomingChannel(_ -> source.client())
                 .createIncomingChannel(commonConfig(), config(1024));
         AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -1064,11 +1099,11 @@ class PulsarIncomingChannelTest {
     private static FakeSource batchSource(TestContext context, String... payloads) {
         FakeSource source = new FakeSource(null, context.reserved);
         source.acknowledged = new CountDownLatch(payloads.length);
-        source.batches.add(List.of(payloads).stream()
-                                   .map(payload -> PulsarTestSupport.nativeMessage(payload,
-                                                                                  payload.length(),
-                                                                                  Map.of("source-id", payload)))
-                                   .toList());
+        source.enqueueBatch(List.of(payloads).stream()
+                                    .map(payload -> PulsarTestSupport.nativeMessage(payload,
+                                                                                   payload.length(),
+                                                                                   Map.of("source-id", payload)))
+                                    .toList());
         return source;
     }
 
@@ -1405,11 +1440,11 @@ class PulsarIncomingChannelTest {
 
     private static final class FakeSource {
         private final ConcurrentLinkedQueue<List<Message<Object>>> batches = new ConcurrentLinkedQueue<>();
-        private final ConcurrentLinkedQueue<Object> acknowledgedPayloads = new ConcurrentLinkedQueue<>();
-        private final ConcurrentLinkedQueue<Object> negativelyAcknowledgedPayloads = new ConcurrentLinkedQueue<>();
-        private final Map<Object, CompletableFuture<Void>> ackResults = new ConcurrentHashMap<>();
-        private final Map<Object, RuntimeException> ackFailures = new ConcurrentHashMap<>();
-        private final Map<Object, RuntimeException> nackFailures = new ConcurrentHashMap<>();
+        private final ConcurrentLinkedQueue<Message<?>> acknowledgedMessages = new ConcurrentLinkedQueue<>();
+        private final ConcurrentLinkedQueue<Message<?>> negativelyAcknowledgedMessages = new ConcurrentLinkedQueue<>();
+        private final Map<Message<?>, CompletableFuture<Void>> ackResults = new IdentityHashMap<>();
+        private final Map<Message<?>, RuntimeException> ackFailures = new IdentityHashMap<>();
+        private final Map<Message<?>, RuntimeException> nackFailures = new IdentityHashMap<>();
         private final AtomicBoolean reserved;
         private final CompletableFuture<Void> consumerClose;
         private final CompletableFuture<Void> clientClose;
@@ -1438,6 +1473,7 @@ class PulsarIncomingChannelTest {
         private final ConsumerBuilder<Object> consumerBuilder = consumerBuilder();
         private final PulsarClient client = clientProxy();
         private CountDownLatch acknowledged = new CountDownLatch(1);
+        private List<Message<Object>> batch = List.of();
         private Runnable beforeReceiveReturn = () -> { };
 
         private FakeSource(Message<Object> message, AtomicBoolean reserved) {
@@ -1449,7 +1485,7 @@ class PulsarIncomingChannelTest {
                            CompletableFuture<Void> consumerClose,
                            CompletableFuture<Void> clientClose) {
             if (message != null) {
-                batches.add(List.of(message));
+                enqueueBatch(List.of(message));
             }
             this.reserved = reserved;
             this.consumerClose = consumerClose;
@@ -1468,6 +1504,19 @@ class PulsarIncomingChannelTest {
                     return messages.iterator();
                 }
             };
+        }
+
+        private void enqueueBatch(List<Message<Object>> messages) {
+            batch = messages;
+            batches.add(messages);
+        }
+
+        private void assertSettled(ConcurrentLinkedQueue<Message<?>> settled, int... indices) {
+            List<Message<?>> actual = List.copyOf(settled);
+            assertThat(actual.size(), is(indices.length));
+            for (int i = 0; i < indices.length; i++) {
+                assertThat(actual.get(i), sameInstance(batch.get(indices[i])));
+            }
         }
 
         private PulsarClient client() {
@@ -1535,26 +1584,21 @@ class PulsarIncomingChannelTest {
             }
             case "acknowledgeAsync" -> {
                 acks.incrementAndGet();
-                Object payload = ((Message<?>) args[0]).getValue();
-                if (payload != null) {
-                    acknowledgedPayloads.add(payload);
-                }
+                Message<?> message = (Message<?>) args[0];
+                acknowledgedMessages.add(message);
                 acknowledged.countDown();
-                RuntimeException failure = payload == null ? null : ackFailures.get(payload);
+                RuntimeException failure = ackFailures.get(message);
                 if (failure != null) {
                     throw failure;
                 }
-                yield payload == null ? CompletableFuture.completedFuture(null)
-                        : ackResults.getOrDefault(payload, CompletableFuture.completedFuture(null));
+                yield ackResults.getOrDefault(message, CompletableFuture.completedFuture(null));
             }
             case "negativeAcknowledge" -> {
                 negativeAcks.incrementAndGet();
-                Object payload = ((Message<?>) args[0]).getValue();
-                if (payload != null) {
-                    negativelyAcknowledgedPayloads.add(payload);
-                }
+                Message<?> message = (Message<?>) args[0];
+                negativelyAcknowledgedMessages.add(message);
                 negativelyAcknowledged.countDown();
-                RuntimeException failure = payload == null ? null : nackFailures.get(payload);
+                RuntimeException failure = nackFailures.get(message);
                 if (failure != null) {
                     throw failure;
                 }
