@@ -40,6 +40,7 @@ import io.helidon.service.registry.ServiceRegistry;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.ArgumentMatchers;
 
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.is;
@@ -47,7 +48,6 @@ import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -58,32 +58,63 @@ import static org.mockito.Mockito.when;
 @Timeout(10)
 class AqResourceManagerTest {
     @Test
-    void completedAttemptCannotRetireItsPublishedReplacement() throws Exception {
+    void completedAttemptCannotFailTheNextRecovery() throws Exception {
         ConnectionFactory factory = mock(ConnectionFactory.class);
         Connection first = connection();
         Connection second = connection();
         Connection third = connection();
-        when(factory.createConnection()).thenReturn(first, second, third);
+        CountDownLatch openingThird = new CountDownLatch(1);
+        CountDownLatch releaseThird = new CountDownLatch(1);
+        when(factory.createConnection()).thenReturn(first, second).thenAnswer(_ -> {
+            openingThird.countDown();
+            releaseThird.await();
+            return third;
+        });
         var worker = new CompletableFuture<Thread>();
         Retry retry = mock(Retry.class);
         doAnswer(invocation -> {
             Object result = invocation.<Supplier<?>>getArgument(0).get();
             if (worker.complete(Thread.currentThread())) {
+                openingThird.await();
                 throw new IllegalStateException("retry callback failed after publication");
             }
             return result;
-        }).when(retry).invoke(any(Supplier.class));
-        try (var manager = manager(factory, AqReconnectConfig.builder(policy()).retry(retry).build())) {
-            AqResources original = manager.open();
-            assertThat(manager.reconnect(original, disconnected()), is(true));
-            worker.get().join();
-            AqResources replacement = manager.awaitReady();
-            assertThat(manager.reconnect(replacement, disconnected()), is(true));
-            assertThat(manager.awaitReady().session(), sameInstance(third.createSession(true, Session.SESSION_TRANSACTED)));
+        }).when(retry).invoke(ArgumentMatchers.<Supplier<Boolean>>any());
+        var reconnect = AqReconnectConfig.builder(policy()).retry(retry).connectTimeout(Duration.ofMinutes(1)).build();
+        try (var manager = manager(factory, reconnect)) {
+            try {
+                AqResources original = manager.open();
+                assertThat(manager.reconnect(original, disconnected()), is(true));
+                Thread firstWorker = worker.get();
+                AqResources replacement = manager.awaitReady();
+                assertThat(manager.reconnect(replacement, disconnected()), is(true));
+                firstWorker.join();
+            } finally {
+                releaseThird.countDown();
+            }
+            assertThat(manager.awaitReady().session(),
+                       sameInstance(third.createSession(true, Session.SESSION_TRANSACTED)));
             verify(first).close();
             verify(second).close();
         }
         verify(third).close();
+    }
+
+    @Test
+    void unreadableReplacementFailureWakesRecoveryWaiters() throws Exception {
+        ConnectionFactory factory = mock(ConnectionFactory.class);
+        JMSException unreadable = mock(JMSException.class);
+        var classificationFailure = new IllegalStateException("cannot inspect linked exception");
+        when(unreadable.getLinkedException()).thenThrow(classificationFailure);
+        Connection first = connection();
+        when(factory.createConnection()).thenReturn(first).thenThrow(unreadable);
+        try (var manager = manager(factory, policy())) {
+            AqResources original = manager.open();
+            assertThat(manager.reconnect(original, disconnected()), is(true));
+            var failure = assertThrows(MessagingException.class, manager::awaitReady);
+            assertThat(failure.getCause(), sameInstance(classificationFailure));
+            verify(factory, times(2)).createConnection();
+        }
     }
 
     @Test
