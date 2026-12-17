@@ -40,6 +40,7 @@ import javax.jms.MessageProducer;
 import javax.jms.Queue;
 import javax.jms.Session;
 import javax.jms.TextMessage;
+import javax.jms.Topic;
 
 import io.helidon.faulttolerance.Retry;
 import io.helidon.faulttolerance.RetryTimeoutException;
@@ -52,9 +53,12 @@ import io.helidon.service.registry.ServiceRegistry;
 
 import oracle.jdbc.OracleData;
 import oracle.jms.AQjmsAdtMessage;
+import oracle.jms.AQjmsAgent;
+import oracle.jms.AQjmsProducer;
 import oracle.jms.AQjmsSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.ArgumentCaptor;
 
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.instanceOf;
@@ -77,6 +81,32 @@ import static org.mockito.Mockito.when;
 
 @Timeout(10)
 class AqOutgoingReconnectTest {
+    @Test
+    void transactedBatchKeepsRecipientsWithTheirMessages() throws Exception {
+        Client client = client(true);
+        Topic topic = mock(Topic.class);
+        AQjmsProducer producer = mock(AQjmsProducer.class);
+        when(client.session().createTopic("ORDERS")).thenReturn(topic);
+        when(client.session().createProducer(topic)).thenReturn(producer);
+        var connector = config(factory(client, client), true).destinationType(AqDestinationType.TOPIC).buildPrototype();
+        var selected = AqMessage.builder("selected").addRecipient(AqRecipient.builder().name("FIRST").build()).build();
+        try (var channel = channel(connector)) {
+            channel.start();
+            channel.sendBatch(MessageBatch.create(List.of(Message.create("all"), selected)));
+        }
+
+        var messages = ArgumentCaptor.forClass(TextMessage.class);
+        var recipients = ArgumentCaptor.forClass(AQjmsAgent[].class);
+        var order = inOrder(producer, client.session());
+        order.verify(producer).publish(messages.capture(), eq(2), eq(4), eq(0L));
+        order.verify(producer).publish(messages.capture(), recipients.capture(), eq(2), eq(4), eq(0L));
+        order.verify(client.session()).commit();
+        assertThat(messages.getAllValues().getFirst().getText(), is("all"));
+        assertThat(messages.getValue().getText(), is("selected"));
+        assertThat(recipients.getValue().length, is(1));
+        assertThat(recipients.getValue()[0].getName(), is("FIRST"));
+    }
+
     @Test
     void supplierOnlyRetryRecoversWithoutReplayingTheFailedBatch() throws Exception {
         Client original = client(false);

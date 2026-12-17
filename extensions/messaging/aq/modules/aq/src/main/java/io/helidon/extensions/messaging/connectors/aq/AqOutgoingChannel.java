@@ -44,6 +44,7 @@ import oracle.jms.AQjmsProducer;
  */
 final class AqOutgoingChannel implements OutgoingChannel {
     private static final System.Logger LOGGER = System.getLogger(AqOutgoingChannel.class.getName());
+    private static final AQjmsAgent[] NO_RECIPIENTS = new AQjmsAgent[0];
 
     private final AqRuntimeConfig config;
     private final AqResourceManager resources;
@@ -208,8 +209,7 @@ final class AqOutgoingChannel implements OutgoingChannel {
         if (batch.size() == 0) {
             return;
         }
-        List<javax.jms.Message> prepared = new ArrayList<>(batch.size());
-        List<AQjmsAgent[]> recipients = new ArrayList<>(batch.size());
+        List<PreparedSend> prepared = new ArrayList<>(batch.size());
         int index = 0;
         int attempted = 0;
         boolean commitInvoked = false;
@@ -219,13 +219,15 @@ final class AqOutgoingChannel implements OutgoingChannel {
             for (; index < batch.size(); index++) {
                 requireOpen();
                 Message<?> message = batch.get(index);
-                recipients.add(prepareRecipients(generation, message));
-                prepared.add(AqMessageMapper.toNative(generation.session(), message, config));
+                AQjmsAgent[] recipients = prepareRecipients(generation, message);
+                var nativeMessage = AqMessageMapper.toNative(generation.session(), message, config);
+                prepared.add(new PreparedSend(nativeMessage, recipients));
             }
             for (index = 0; index < batch.size(); index++) {
                 requireOpen();
                 attempted = index + 1;
-                send(generation, prepared.get(index), recipients.get(index));
+                PreparedSend item = prepared.get(index);
+                send(generation, item.message(), item.recipients());
             }
             requireOpen();
             commitInvoked = true;
@@ -253,7 +255,7 @@ final class AqOutgoingChannel implements OutgoingChannel {
             }
             throw new BatchDeliveryException("AQ transaction failed", failure, batch, outcomes);
         } finally {
-            prepared.forEach(AqOutgoingChannel::release);
+            prepared.forEach(item -> release(item.message()));
             finishFailure(generation, connectionFailure, terminalFailure);
         }
     }
@@ -280,7 +282,7 @@ final class AqOutgoingChannel implements OutgoingChannel {
             }
             return aq.recipients().stream().map(AqOutgoingChannel::toAgent).toArray(AQjmsAgent[]::new);
         }
-        return new AQjmsAgent[0];
+        return NO_RECIPIENTS;
     }
 
     private Throwable rollback(AqResources generation, Throwable failure) {
@@ -341,4 +343,6 @@ final class AqOutgoingChannel implements OutgoingChannel {
         }
     }
 
+    private record PreparedSend(javax.jms.Message message, AQjmsAgent[] recipients) {
+    }
 }
