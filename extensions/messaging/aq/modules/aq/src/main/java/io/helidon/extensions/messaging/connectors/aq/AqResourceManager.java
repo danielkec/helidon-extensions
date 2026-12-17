@@ -224,12 +224,16 @@ final class AqResourceManager implements AutoCloseable {
 
     @Override
     public void close() {
+        closeUntil(System.nanoTime() + TimeUnit.NANOSECONDS.convert(config.closeTimeout()));
+    }
+
+    void closeUntil(long deadline) {
         List<AqResources> closing = shutdown();
         closing.forEach(AqResources::forceClose);
         MessagingException closeFailure = null;
         for (AqResources resources : closing) {
             try {
-                resources.close();
+                resources.awaitClose(deadline);
             } catch (MessagingException e) {
                 if (closeFailure == null) {
                     closeFailure = e;

@@ -128,16 +128,17 @@ final class AqOutgoingChannel implements OutgoingChannel {
 
     @Override
     public void close() {
+        long deadline = System.nanoTime() + TimeUnit.NANOSECONDS.convert(config.closeTimeout());
         closing.set(true);
         resources.stopRecovery();
         try {
-            if (!sendLock.tryLock(config.closeTimeout().toMillis(), TimeUnit.MILLISECONDS)) {
+            if (!sendLock.tryLock(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
                 forceClose();
                 throw new MessagingException("Timed out closing AQ outgoing channel " + config.channelName());
             }
             try {
                 closed.set(true);
-                resources.close();
+                resources.closeUntil(deadline);
             } finally {
                 sendLock.unlock();
             }

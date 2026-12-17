@@ -587,6 +587,37 @@ class AqTransportLifecycleTest {
     }
 
     @Test
+    void testOutgoingCleanupDoesNotRestartAnExhaustedSendBudget() throws Exception {
+        Client client = client(true);
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(_ -> {
+            closing.countDown();
+            awaitIgnoringInterruption(release);
+            return null;
+        }).when(client.connection()).close();
+        AqRuntimeConfig config = AqRuntimeConfig.outgoing(AqConnectorConfig.builder()
+                .name("aq")
+                .connectionFactory(client.factory())
+                .destination("ORDERS")
+                .closeTimeout(Duration.ofMinutes(1))
+                .buildPrototype(), AqOutgoingConfig.builder().connector("aq").channelName("orders").build());
+        try (var manager = new AqResourceManager(config, resolver(), false)) {
+            manager.open();
+            try {
+                // The accepted send used the entire budget. Cleanup must start even with no wait time left.
+                long deadline = System.nanoTime();
+                var failure = assertThrows(MessagingException.class, () -> manager.closeUntil(deadline));
+                assertThat(failure.getMessage(), containsString("Timed out closing"));
+                closing.await();
+            } finally {
+                release.countDown();
+            }
+        }
+        verify(client.connection()).close();
+    }
+
+    @Test
     void testGracefulOutgoingCloseLetsAcceptedBatchCommit() throws Exception {
         Client client = client(true);
         TextMessage nativeMessage = message();

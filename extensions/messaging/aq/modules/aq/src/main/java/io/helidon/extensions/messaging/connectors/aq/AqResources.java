@@ -139,11 +139,16 @@ final class AqResources implements AutoCloseable {
 
     @Override
     public void close() {
+        long deadline = System.nanoTime() + TimeUnit.NANOSECONDS.convert(config.closeTimeout());
         forceClose();
+        awaitClose(deadline);
+    }
+
+    void awaitClose(long deadline) {
         // Cleanup is bounded even when the caller was interrupted to cancel provider work.
         boolean interrupted = Thread.interrupted();
         try {
-            terminated.get(config.closeTimeout().toMillis(), TimeUnit.MILLISECONDS);
+            terminated.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             interrupted = true;
             throw new MessagingException("Interrupted while closing AQ channel " + config.channelName(), e);

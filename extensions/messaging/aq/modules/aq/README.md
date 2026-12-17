@@ -459,8 +459,11 @@ With `transacted: false`, incoming messages use client acknowledgement after pro
 are individually visible. A batch is not a transaction across multiple outgoing channels. Already committed
 outputs remain visible if another output fails.
 
-Shutdown drains active processing before releasing channel resources. A configured timeout bounds graceful
-cleanup; interrupted or abandoned deliveries remain unsettled.
+Shutdown drains active processing before releasing channel resources. Each call to `close()` has one
+`close-timeout` budget. On outgoing channels, time spent waiting for an accepted send to finish reduces
+the time left to wait for provider cleanup. If the send is still in progress when the wait expires, the
+channel requests forced shutdown. If cleanup times out, it can continue in the background and a later
+`close()` can observe its result. Interrupted or abandoned deliveries remain unsettled.
 Draining interrupts an idle dequeue independently of `receive-timeout`. If a dequeue in progress still returns
 a message, the channel finishes processing and settlement before closing its session. Force can cancel this work.
 
@@ -574,7 +577,7 @@ Direct credentials belong to the `connection` block and do not override shared r
 | `payload-type` | Common | `JMS`; alternatives are `ADT` and `XML` |
 | `transacted` | Common | `true`; use a channel-owned local transaction. With `false`, incoming settlement uses client acknowledgement and outgoing sends are individually visible |
 | `allow-object-messages` | Common | `false`; opt in to Java object serialization/deserialization only for trusted queues and classes |
-| `close-timeout` | Common | `PT10S`; at least one millisecond. Incoming `close()` shares one budget across delivery handoff, source exit, and provider cleanup. Expiry requests forced shutdown. Outgoing channels bound the send-lock and cleanup waits separately. |
+| `close-timeout` | Common | `PT10S`, at least one millisecond. Incoming channels share the budget across delivery handoff, source exit, and provider cleanup. Expiry requests forced shutdown. Outgoing channels share the budget across the active send and provider cleanup. |
 | `jndi.destination` | Common | Required nonblank lookup name within a configured `jndi` block |
 | `jndi.env-properties` | Common | Empty map; naming-provider defaults still apply. Keys must be nonblank and values non-null; values are omitted from configuration string representations |
 | `reconnect.enabled` | Common | `true`; recover established channels after recognized connection failures. Initial startup still makes one attempt |
