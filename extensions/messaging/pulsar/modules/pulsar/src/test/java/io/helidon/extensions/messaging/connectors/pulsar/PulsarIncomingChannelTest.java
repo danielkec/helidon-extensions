@@ -653,8 +653,9 @@ class PulsarIncomingChannelTest {
         Thread owner = Thread.ofVirtual().start(() -> run(connector, context, failure));
 
         try {
-            assertThat(context.reservationEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), is(true));
-            assertThat(source.receiveEntered.await(100, TimeUnit.MILLISECONDS), is(false));
+            assertThat("source retried after a refused reservation",
+                       context.reservationAttempts.await(WAIT.toMillis(), TimeUnit.MILLISECONDS),
+                       is(true));
             assertThat(source.receiveCalls.get(), is(0));
             assertThat(source.paused.get(), is(true));
             context.allowReservation.set(true);
@@ -1264,7 +1265,7 @@ class PulsarIncomingChannelTest {
         private final AtomicReference<RuntimeException> mappingFailure = new AtomicReference<>();
         private final CountDownLatch deliveryEntered = new CountDownLatch(1);
         private final CountDownLatch allowDelivery = new CountDownLatch(1);
-        private final CountDownLatch reservationEntered = new CountDownLatch(1);
+        private final CountDownLatch reservationAttempts = new CountDownLatch(2);
         private final AtomicReference<RuntimeException> terminalFailure = new AtomicReference<>();
         private Function<MessageBatch<?>, RuntimeException> deliveryFailure;
 
@@ -1300,7 +1301,7 @@ class PulsarIncomingChannelTest {
 
         @Override
         public Optional<ConnectorDeliveryReservation> tryReserveDelivery() {
-            reservationEntered.countDown();
+            reservationAttempts.countDown();
             if (!allowReservation.get()) {
                 return Optional.empty();
             }
