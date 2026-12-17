@@ -43,6 +43,7 @@ import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyZeroInteractions;
 
 class AqConfigTest {
@@ -101,8 +102,7 @@ class AqConfigTest {
                 .build();
 
         AqRuntimeConfig effective = AqRuntimeConfig.outgoing(defaults, channel);
-        assertThat(effective.dataSource(), is(Optional.empty()));
-        assertThat(effective.connectionFactory().orElseThrow(), sameInstance(factory));
+        assertThat(effective.source(), is(new AqRuntimeConfig.SuppliedFactory(factory)));
         verifyZeroInteractions(source, factory);
     }
 
@@ -123,8 +123,11 @@ class AqConfigTest {
         AqRuntimeConfig runtime = AqRuntimeConfig.incoming(defaults, incoming());
 
         assertThat(runtime.schema(), is(Optional.of("AQ_OWNER")));
-        assertThat(runtime.connection().orElseThrow().url(), is("jdbc:oracle:thin:@localhost:1521/FREEPDB1"));
-        assertThat(runtime.connection().orElseThrow().password(), is(Optional.of("secret-password")));
+        var direct = (AqRuntimeConfig.Direct) runtime.source();
+        assertThat(direct.connection().url(), is("jdbc:oracle:thin:@localhost:1521/FREEPDB1"));
+        assertThat(direct.connection().password(), is(Optional.of("secret-password")));
+        assertThat(direct.toString(), not(containsString("secret-password")));
+        assertThat(direct.toString(), not(containsString("jdbc:oracle")));
         assertThat(runtime.payloadType(), is(AqPayloadType.XML));
         assertThat(runtime.receiveTimeout(), is(Duration.ofSeconds(1)));
         assertThat(runtime.closeTimeout(), is(Duration.ofSeconds(4)));
@@ -158,41 +161,41 @@ class AqConfigTest {
         var failure = assertThrows(IllegalArgumentException.class, () -> AqRuntimeConfig.incoming(defaults, incoming()));
         assertThat(failure.getMessage(), containsString("connection source"));
         AqIncomingConfig channel = AqIncomingConfig.builder(incoming()).dataSourceName("channel-db").build();
-        assertThat(AqRuntimeConfig.incoming(defaults, channel).dataSourceName(), is(Optional.of("channel-db")));
+        assertThat(AqRuntimeConfig.incoming(defaults, channel).source(), is(new AqRuntimeConfig.NamedDataSource("channel-db")));
     }
 
     @Test
     void namedConnectionSourcesUseHelidonDataStyleKeys() {
         AqConnectorConfig source = AqConnectorConfig.builder().name("aq").destination("ORDERS")
                 .config(Config.just(ConfigSources.create(Map.of("data-source", "orders-db")))).buildPrototype();
-        assertThat(AqRuntimeConfig.incoming(source, incoming()).dataSourceName(), is(Optional.of("orders-db")));
+        assertThat(AqRuntimeConfig.incoming(source, incoming()).source(), is(new AqRuntimeConfig.NamedDataSource("orders-db")));
         AqOutgoingConfig factory = AqOutgoingConfig.builder(outgoing())
                 .config(Config.just(ConfigSources.create(Map.of("connection-factory", "orders-factory")))).build();
         AqRuntimeConfig effective = AqRuntimeConfig.outgoing(source, factory);
-        assertThat(effective.dataSourceName(), is(Optional.empty()));
-        assertThat(effective.connectionFactoryName(), is(Optional.of("orders-factory")));
+        assertThat(effective.source(), is(new AqRuntimeConfig.NamedFactory("orders-factory")));
     }
 
     @Test
-    void channelConnectionReplacesAllInheritedCredentials() {
+    void channelConnectionReplacesAllInheritedCredentials() throws Exception {
         AqConnectionConfig parent = AqConnectionConfig.builder().url("jdbc:oracle:thin:@parent")
                 .username("parent-user").password("parent-secret").build();
         AqConnectorConfig defaults = AqConnectorConfig.builder().name("aq").destination("ORDERS")
                 .connection(parent).buildPrototype();
-        assertThat(AqRuntimeConfig.incoming(defaults, incoming()).connection().orElseThrow(), sameInstance(parent));
+        ConnectionFactory factory = mock(ConnectionFactory.class);
+        AqRuntimeConfig.incoming(defaults, incoming()).source().createConnection(factory);
+        verify(factory).createConnection("parent-user", "parent-secret");
 
         AqIncomingConfig channel = AqIncomingConfig.builder(incoming())
                 .connection(connection -> connection.url("jdbc:oracle:thin:@channel")).build();
-        AqConnectionConfig effective = AqRuntimeConfig.incoming(defaults, channel).connection().orElseThrow();
-        assertThat(effective.url(), is("jdbc:oracle:thin:@channel"));
-        assertThat(effective.username(), is(Optional.empty()));
-        assertThat(effective.password(), is(Optional.empty()));
+        var effective = (AqRuntimeConfig.Direct) AqRuntimeConfig.incoming(defaults, channel).source();
+        assertThat(effective.connection().url(), is("jdbc:oracle:thin:@channel"));
+        effective.createConnection(factory);
+        verify(factory).createConnection();
 
         DataSource source = mock(DataSource.class);
         AqOutgoingConfig datasource = AqOutgoingConfig.builder(outgoing()).dataSource(source).build();
         AqRuntimeConfig shared = AqRuntimeConfig.outgoing(defaults, datasource);
-        assertThat(shared.connection(), is(Optional.empty()));
-        assertThat(shared.dataSource().orElseThrow(), sameInstance(source));
+        assertThat(shared.source(), is(new AqRuntimeConfig.SuppliedDataSource(source)));
         verifyZeroInteractions(source);
     }
 

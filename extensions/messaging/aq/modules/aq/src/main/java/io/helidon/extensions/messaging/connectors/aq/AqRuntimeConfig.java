@@ -17,11 +17,14 @@
 package io.helidon.extensions.messaging.connectors.aq;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.Optional;
 
+import javax.jms.Connection;
 import javax.jms.ConnectionFactory;
 import javax.jms.DeliveryMode;
+import javax.jms.JMSException;
 import javax.sql.DataSource;
 
 import io.helidon.common.Size;
@@ -37,11 +40,7 @@ record AqRuntimeConfig(String channelName,
                        AqDestinationType destinationType,
                        AqPayloadType payloadType,
                        Optional<AqPayloadConverter> payloadConverter,
-                       Optional<DataSource> dataSource,
-                       Optional<String> dataSourceName,
-                       Optional<ConnectionFactory> connectionFactory,
-                       Optional<String> connectionFactoryName,
-                       Optional<AqConnectionConfig> connection,
+                       Source source,
                        Optional<String> clientId,
                        boolean transacted,
                        boolean allowObjectMessages,
@@ -81,16 +80,14 @@ record AqRuntimeConfig(String channelName,
                                           boolean receiving) {
         Objects.requireNonNull(channelName);
         requireNonBlank("channel-name", Optional.of(channelName));
-        validateResources(defaults);
-        validateResources(channel);
+        Optional<Source> defaultSource = source(defaults);
+        Optional<Source> channelSource = source(channel);
         validateDestination(defaults);
         validateDestination(channel);
-        AqChannelOptions resources = resourceCount(channel) > 0 ? channel : defaults;
-        if (resourceCount(resources) == 0) {
-            throw new IllegalArgumentException("AQ connection source is required for channel " + channelName
-                                                       + ": configure connection, data-source, connection-factory, "
-                                                       + "or supply a DataSource or ConnectionFactory");
-        }
+        Source source = inherit(channelSource, defaultSource).orElseThrow(() ->
+                new IllegalArgumentException("AQ connection source is required for channel " + channelName
+                                                     + ": configure connection, data-source, connection-factory, "
+                                                     + "or supply a DataSource or ConnectionFactory"));
         boolean directOverride = channel.destination().isPresent() || channel.schema().isPresent();
         Optional<AqJndiConfig> jndi = directOverride ? Optional.empty() : inherit(channel.jndi(), defaults.jndi());
         Optional<String> directDestination = defaults.jndi().isEmpty()
@@ -172,11 +169,7 @@ record AqRuntimeConfig(String channelName,
                                    destinationType,
                                    inherit(channel.payloadType(), defaults.payloadType()).orElse(AqPayloadType.JMS),
                                    inherit(channel.payloadConverter(), defaults.payloadConverter()),
-                                   resources.dataSource(),
-                                   resources.dataSourceName(),
-                                   resources.connectionFactory(),
-                                   resources.connectionFactoryName(),
-                                   resources.connection(),
+                                   source,
                                    clientId,
                                    inherit(channel.transacted(), defaults.transacted()).orElse(true),
                                    inherit(channel.allowObjectMessages(), defaults.allowObjectMessages()).orElse(false),
@@ -212,21 +205,20 @@ record AqRuntimeConfig(String channelName,
         }
     }
 
-    private static int resourceCount(AqChannelOptions options) {
-        return (options.dataSource().isPresent() ? 1 : 0)
-                + (options.dataSourceName().isPresent() ? 1 : 0)
-                + (options.connectionFactory().isPresent() ? 1 : 0)
-                + (options.connectionFactoryName().isPresent() ? 1 : 0)
-                + (options.connection().isPresent() ? 1 : 0);
-    }
-
-    private static void validateResources(AqChannelOptions options) {
-        if (resourceCount(options) > 1) {
+    private static Optional<Source> source(AqChannelOptions options) {
+        var sources = new ArrayList<Source>(1);
+        options.dataSource().ifPresent(it -> sources.add(new SuppliedDataSource(it)));
+        options.dataSourceName().ifPresent(it -> sources.add(new NamedDataSource(it)));
+        options.connectionFactory().ifPresent(it -> sources.add(new SuppliedFactory(it)));
+        options.connectionFactoryName().ifPresent(it -> sources.add(new NamedFactory(it)));
+        options.connection().ifPresent(it -> sources.add(new Direct(it)));
+        if (sources.size() > 1) {
             throw new IllegalArgumentException("AQ data source, connection factory, registry names, and direct connection "
                                                        + "are mutually exclusive");
         }
         requireNonBlank("data-source", options.dataSourceName());
         requireNonBlank("connection-factory", options.connectionFactoryName());
+        return sources.stream().findFirst();
     }
 
     private static void validateDestination(AqChannelOptions options) {
@@ -256,5 +248,45 @@ record AqRuntimeConfig(String channelName,
         } catch (ArithmeticException e) {
             throw new IllegalArgumentException(name + " is too large", e);
         }
+    }
+
+    sealed interface Source {
+        default Connection createConnection(ConnectionFactory factory) throws JMSException {
+            return factory.createConnection();
+        }
+    }
+
+    record Direct(AqConnectionConfig connection) implements Source {
+        @Override
+        public Connection createConnection(ConnectionFactory factory) throws JMSException {
+            return connection.username().isPresent()
+                    ? factory.createConnection(connection.username().orElseThrow(), connection.password().orElseThrow())
+                    : factory.createConnection();
+        }
+
+        @Override
+        public String toString() {
+            return "Direct";
+        }
+    }
+
+    record SuppliedDataSource(DataSource dataSource) implements Source {
+        @Override
+        public String toString() {
+            return "SuppliedDataSource";
+        }
+    }
+
+    record NamedDataSource(String name) implements Source {
+    }
+
+    record SuppliedFactory(ConnectionFactory factory) implements Source {
+        @Override
+        public String toString() {
+            return "SuppliedFactory";
+        }
+    }
+
+    record NamedFactory(String name) implements Source {
     }
 }

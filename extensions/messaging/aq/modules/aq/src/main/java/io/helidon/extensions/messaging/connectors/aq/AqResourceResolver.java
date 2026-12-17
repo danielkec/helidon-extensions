@@ -46,34 +46,23 @@ final class AqResourceResolver {
 
     ConnectionFactory resolve(AqRuntimeConfig config) {
         try {
-            if (config.connectionFactory().isPresent()) {
-                return config.connectionFactory().orElseThrow();
-            }
-            if (config.dataSource().isPresent()) {
-                return AQjmsFactory.getConnectionFactory(config.dataSource().orElseThrow(), true);
-            }
-            if (config.connection().isPresent()) {
-                return AQjmsFactory.getConnectionFactory(config.connection().orElseThrow().url(), new Properties(), true);
-            }
-            ServiceRegistry services = registry.get();
-            if (config.connectionFactoryName().isPresent()) {
-                String name = config.connectionFactoryName().orElseThrow();
-                return services.firstNamed(ConnectionFactory.class, name)
-                        .orElseThrow(() -> missing(config, "ConnectionFactory named " + name));
-            }
-            if (config.dataSourceName().isPresent()) {
-                String name = config.dataSourceName().orElseThrow();
-                DataSource source = services.firstNamed(DataSource.class, name)
-                        .orElseThrow(() -> missing(config, "DataSource named " + name));
-                return AQjmsFactory.getConnectionFactory(source, true);
-            }
-            throw new MessagingException("No AQ connection source is configured for channel " + config.channelName());
+            return switch (config.source()) {
+            case AqRuntimeConfig.SuppliedFactory(var factory) -> factory;
+            case AqRuntimeConfig.NamedFactory(var name) -> named(config, ConnectionFactory.class, name);
+            case AqRuntimeConfig.SuppliedDataSource(var source) -> AQjmsFactory.getConnectionFactory(source, true);
+            case AqRuntimeConfig.NamedDataSource(var name) ->
+                    AQjmsFactory.getConnectionFactory(named(config, DataSource.class, name), true);
+            case AqRuntimeConfig.Direct(var connection) ->
+                    AQjmsFactory.getConnectionFactory(connection.url(), new Properties(), true);
+            };
         } catch (JMSException e) {
             throw new MessagingException("Cannot resolve AQ connection factory for channel " + config.channelName(), e);
         }
     }
 
-    private static MessagingException missing(AqRuntimeConfig config, String resource) {
-        return new MessagingException("No " + resource + " is registered for AQ channel " + config.channelName());
+    private <T> T named(AqRuntimeConfig config, Class<T> type, String name) {
+        return registry.get().firstNamed(type, name)
+                .orElseThrow(() -> new MessagingException("No " + type.getSimpleName() + " named " + name
+                                                                  + " is registered for AQ channel " + config.channelName()));
     }
 }

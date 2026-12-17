@@ -107,6 +107,28 @@ class AqResourceResolverTest {
     }
 
     @Test
+    void namedOverrideDropsDirectCredentialsAndResolvesAgainForReplacement() throws Exception {
+        var defaults = AqConnectorConfig.builder().name("aq").destination("ORDERS")
+                .connection(it -> it.url("jdbc:oracle:thin:@parent").username("user").password("secret"))
+                .buildPrototype();
+        var channel = AqOutgoingConfig.builder().connector("aq").channelName("orders")
+                .connectionFactoryName("factory").build();
+        var config = AqRuntimeConfig.outgoing(defaults, channel);
+        var first = mock(ConnectionFactory.class);
+        var replacement = mock(ConnectionFactory.class);
+        var registry = mock(ServiceRegistry.class);
+        when(registry.firstNamed(ConnectionFactory.class, "factory"))
+                .thenReturn(Optional.of(first)).thenReturn(Optional.of(replacement));
+        var resolver = new AqResourceResolver(registry);
+
+        config.source().createConnection(resolver.resolve(config));
+        config.source().createConnection(resolver.resolve(config));
+        verify(first).createConnection();
+        verify(replacement).createConnection();
+        verifyNoMoreInteractions(first, replacement);
+    }
+
+    @Test
     void testMissingNamedFactoryDoesNotFallBack() {
         ServiceRegistry registry = mock(ServiceRegistry.class);
         when(registry.firstNamed(ConnectionFactory.class, "missing")).thenReturn(Optional.empty());
