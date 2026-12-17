@@ -855,10 +855,12 @@ class PulsarConnectorIT {
                 } finally {
                     shutdownAfterExpectedSourceFailure(manager);
                 }
+                String marker = sendSettlementMarker(client, topic);
                 try (Consumer<String> consumer = stringConsumer(client, topic, subscription)) {
-                    assertThat(receiveOne(consumer).getValue(), is("poison"));
-                    assertThat("successful indexes are individually acknowledged; producer batching=" + producerBatching,
-                               consumer.receive((int) NO_MESSAGE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS), nullValue());
+                    assertThat("failed message is redelivered with producer batching=" + producerBatching,
+                               receiveOne(consumer).getValue(), is("poison"));
+                    assertThat("only the failed message precedes the marker with producer batching=" + producerBatching,
+                               receiveOne(consumer).getValue(), is(marker));
                 }
             }
         }
@@ -1055,11 +1057,16 @@ class PulsarConnectorIT {
         return value;
     }
 
-    private static void assertSubscriptionEmpty(PulsarClient client, String topic, String subscription) throws Exception {
+    private static String sendSettlementMarker(PulsarClient client, String topic) throws Exception {
         String marker = uniqueName("settlement-marker");
         try (Producer<String> producer = client.newProducer(Schema.STRING).topic(topic).enableBatching(false).create()) {
             producer.send(marker);
         }
+        return marker;
+    }
+
+    private static void assertSubscriptionEmpty(PulsarClient client, String topic, String subscription) throws Exception {
+        String marker = sendSettlementMarker(client, topic);
         try (Consumer<String> consumer = stringConsumer(client, topic, subscription)) {
             assertThat("first message after reopening subscription " + subscription + " on " + topic,
                        receiveOne(consumer).getValue(), is(marker));
