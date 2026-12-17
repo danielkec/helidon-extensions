@@ -682,12 +682,7 @@ class PulsarConnectorIT {
                 assertThat(batch.size(), is(5));
                 assertThat("the first delivery remains blocked", receiver.awaitBatch(NO_MESSAGE_TIMEOUT), nullValue());
 
-                var result = PULSAR.execInContainer("/pulsar/bin/pulsar-admin",
-                                                    "topics",
-                                                    "stats",
-                                                    canonicalTopic(topic));
-                assertThat(result.getStderr(), result.getExitCode(), is(0));
-                Config stats = Config.just(result.getStdout(), MediaTypes.APPLICATION_YAML);
+                Config stats = topicStats(topic);
                 assertThat("broker deliveries cannot exceed the retained batch plus the configured prefetch queue",
                            stats.get("msgOutCounter").asLong().get(), lessThanOrEqualTo(10L));
             } finally {
@@ -912,8 +907,9 @@ class PulsarConnectorIT {
             BatchReceiver receiver = manager.registry().get(BatchReceiver.class);
             try {
                 manager.registry().get(MessagingRuntime.class);
+                awaitConsumerDispatch(topic, subscription, payloads.size());
                 assertThat("partial receive is still waiting for the third message",
-                           receiver.awaitBatch(NO_MESSAGE_TIMEOUT), nullValue());
+                           receiver.awaitBatch(Duration.ZERO), nullValue());
             } finally {
                 manager.shutdown();
             }
@@ -1029,6 +1025,22 @@ class PulsarConnectorIT {
 
     private static List<String> batchPayloads(List<MessageBatch<String>> batches) {
         return batches.stream().flatMap(batch -> batch.messages().stream()).map(Message::entity).toList();
+    }
+
+    private static Config topicStats(String topic) throws Exception {
+        var result = PULSAR.execInContainer("/pulsar/bin/pulsar-admin", "topics", "stats", canonicalTopic(topic));
+        assertThat(result.getStderr(), result.getExitCode(), is(0));
+        return Config.just(result.getStdout(), MediaTypes.APPLICATION_YAML);
+    }
+
+    private static void awaitConsumerDispatch(String topic, String subscription, long expected) throws Exception {
+        long deadline = System.nanoTime() + WAIT_TIMEOUT.toNanos();
+        long dispatched;
+        do {
+            Config consumer = topicStats(topic).get("subscriptions").get(subscription).get("consumers.0");
+            dispatched = consumer.get("msgOutCounter").asLong().orElse(0L);
+        } while (dispatched < expected && System.nanoTime() < deadline);
+        assertThat("messages dispatched to the active consumer on " + subscription, dispatched, is(expected));
     }
 
     private static void assertSubscriptionEmpty(PulsarClient client, String topic, String subscription) throws Exception {

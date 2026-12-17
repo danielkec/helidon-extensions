@@ -939,6 +939,37 @@ class PulsarIncomingChannelTest {
     }
 
     @Test
+    void drainInterruptsPendingBatchReceiveAndReleasesReservation() throws Exception {
+        TestContext context = new TestContext(false);
+        FakeSource source = batchSource(context, "first", "second");
+        source.blockReceive.set(true);
+        IncomingChannel connector = new PulsarIncomingChannel(_ -> source.client())
+                .createIncomingChannel(commonConfig(), configBuilder(PulsarSchemaType.STRING, 1024)
+                        .batchReceiveMaxMessages(3)
+                        .build());
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread owner = Thread.ofVirtual().start(() -> run(connector, context, failure));
+
+        try {
+            assertThat(source.receiveEntered.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), is(true));
+            assertThat(context.reserved.get(), is(true));
+            connector.drain();
+            owner.join(WAIT.toMillis());
+            assertThat("drain interrupted the pending batch receive", source.receiveInterrupted.get(), is(true));
+            assertThat(owner.isAlive(), is(false));
+            assertThat(failure.get(), nullValue());
+            assertThat(context.reservationCloses.get(), is(1));
+            assertThat(context.started.get(), is(0));
+            assertThat(context.failedStarts.get(), is(0));
+            assertThat(source.acks.get(), is(0));
+            assertThat(source.negativeAcks.get(), is(0));
+        } finally {
+            connector.forceClose();
+            owner.join(WAIT.toMillis());
+        }
+    }
+
+    @Test
     void drainAfterNativeReceiveReturnsEveryMessageWithoutDispatch() throws Exception {
         TestContext context = new TestContext(false);
         FakeSource source = batchSource(context, "first", "second", "third");
@@ -1492,6 +1523,7 @@ class PulsarIncomingChannelTest {
         private final CountDownLatch negativelyAcknowledged = new CountDownLatch(1);
         private final CountDownLatch receiveEntered = new CountDownLatch(1);
         private final AtomicBoolean blockReceive = new AtomicBoolean();
+        private final AtomicBoolean receiveInterrupted = new AtomicBoolean();
         private final AtomicReference<Schema<?>> schema = new AtomicReference<>();
         private final Consumer<Object> consumer = consumer();
         private final ConsumerBuilder<Object> consumerBuilder = consumerBuilder();
@@ -1599,7 +1631,12 @@ class PulsarIncomingChannelTest {
                 receiveCalls.incrementAndGet();
                 receiveEntered.countDown();
                 if (blockReceive.get()) {
-                    new CountDownLatch(1).await();
+                    try {
+                        new CountDownLatch(1).await();
+                    } catch (InterruptedException e) {
+                        receiveInterrupted.set(true);
+                        throw e;
+                    }
                 }
                 receivedAfterReservation.set(reserved.get());
                 List<Message<Object>> messages = emptyFirst.compareAndSet(true, false) ? List.of() : batches.poll();
