@@ -132,9 +132,8 @@ interface PulsarIncomingConfigBlueprint extends MessagingIncomingConfig {
     Optional<Integer> batchReceiveMaxMessages();
 
     /**
-     * Target maximum encoded bytes in one native receive batch. Pulsar permits the first message to exceed this target;
+     * Target encoded size of a receive batch (1 to 2,147,483,647 bytes), which the first message may exceed.
      * {@link #maxMessageBytes()} independently limits each incoming payload.
-     * Supported values range from one byte to {@link Integer#MAX_VALUE} bytes.
      *
      * @return batch byte target override
      */
