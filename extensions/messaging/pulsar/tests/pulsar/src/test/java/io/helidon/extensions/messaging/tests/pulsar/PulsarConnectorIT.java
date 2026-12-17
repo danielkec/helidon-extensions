@@ -952,7 +952,10 @@ class PulsarConnectorIT {
             try {
                 BatchReceiver receiver = manager.registry().get(BatchReceiver.class);
                 manager.registry().get(MessagingRuntime.class);
-                assertThat(batchPayloads(receiveBatches(receiver, 2)), is(List.of("a", "b")));
+                MessageBatch<String> batch = receiver.awaitBatch(WAIT_TIMEOUT);
+                assertThat(batch, notNullValue());
+                assertThat("valid siblings stay in one batch after DROP",
+                           batch.messages().stream().map(Message::entity).toList(), is(List.of("a", "b")));
                 assertThat(receiver.awaitBatch(NO_MESSAGE_TIMEOUT), nullValue());
             } finally {
                 manager.shutdown();
