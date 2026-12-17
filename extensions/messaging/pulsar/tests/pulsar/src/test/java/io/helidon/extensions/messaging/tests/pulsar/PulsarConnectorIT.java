@@ -900,7 +900,7 @@ class PulsarConnectorIT {
 
     @Test
     @Timeout(90)
-    void testGracefulShutdownRedeliversPartialBatchWaitingForNativeReceive() throws Exception {
+    void testBrokerRedeliversDispatchedMessagesAfterGracefulShutdown() throws Exception {
         String topic = uniqueName("pending-batch");
         String subscription = uniqueName("pending-batch-reader");
         List<String> payloads = List.of("first", "second");
@@ -917,12 +917,12 @@ class PulsarConnectorIT {
                 long dispatched = awaitConsumerStat(topic, subscription, "msgOutCounter", payloads.size());
                 assertThat("messages dispatched to the active consumer on " + subscription,
                            dispatched, is((long) payloads.size()));
-                assertThat("partial receive is still waiting for the third message",
+                assertThat("no batch reached the handler before shutdown",
                            receiver.awaitBatch(Duration.ZERO), nullValue());
             } finally {
                 manager.shutdown();
             }
-            assertThat("shutdown must not dispatch the interrupted partial receive",
+            assertThat("no batch reached the handler during shutdown",
                        receiver.awaitBatch(Duration.ZERO), nullValue());
             try (Consumer<String> consumer = stringConsumer(client, topic, subscription)) {
                 assertThat(receive(consumer, payloads.size()).stream()
