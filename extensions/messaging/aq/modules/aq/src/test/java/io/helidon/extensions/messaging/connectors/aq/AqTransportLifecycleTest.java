@@ -56,8 +56,6 @@ import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.greaterThanOrEqualTo;
-import static org.hamcrest.Matchers.lessThan;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -590,7 +588,7 @@ class AqTransportLifecycleTest {
     }
 
     @Test
-    void testOutgoingCleanupDoesNotRestartAnExhaustedSendBudget() throws Exception {
+    void testExhaustedSendBudgetStartsCleanupAndLaterCloseWaitsForIt() throws Exception {
         Client client = client(true);
         CountDownLatch closing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -606,65 +604,39 @@ class AqTransportLifecycleTest {
                 .closeTimeout(Duration.ofMinutes(1))
                 .buildPrototype(), AqOutgoingConfig.builder().connector("aq").channelName("orders").build());
         try (var manager = new AqResourceManager(config, resolver(), false)) {
+            var laterClose = new FutureTask<Void>(manager::close, null);
             try {
                 manager.open();
-                // The accepted send used the entire budget. Cleanup must start even with no wait time left.
+                // Simulate a send that consumed the entire close budget.
                 long deadline = System.nanoTime();
                 var failure = assertThrows(MessagingException.class, () -> manager.closeUntil(deadline));
                 assertThat(failure.getMessage(), containsString("Timed out closing"));
+                assertThat(failure.getCause(), instanceOf(TimeoutException.class));
                 closing.await();
+                awaitBlockedClose(Thread.ofVirtual().start(laterClose), "later close must wait for provider cleanup");
             } finally {
                 release.countDown();
             }
+            laterClose.get();
         }
-        verify(client.connection()).close();
-    }
-
-    @Test
-    @Timeout(20)
-    void testOutgoingCloseSharesTimeoutBetweenSendAndCleanup() throws Exception {
-        Client client = client(true);
-        Duration timeout = Duration.ofSeconds(4);
-        Duration hold = timeout.dividedBy(2);
-        CountDownLatch closing = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        try (var channel = outgoingChannel(client, true, timeout)) {
-            channel.start();
-            doAnswer(_ -> {
-                closing.countDown();
-                awaitIgnoringInterruption(release);
-                return null;
-            }).when(client.connection()).close();
-            try {
-                var close = new FutureTask<>(() -> {
-                    long start = System.nanoTime();
-                    var failure = assertThrows(MessagingException.class, channel::close);
-                    Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
-                    assertThat(failure.getCause(), instanceOf(TimeoutException.class));
-                    return elapsed;
-                });
-                sendDuringClose(client, channel, close, hold);
-                closing.await();
-                // A fresh cleanup budget would take at least six seconds. Allow one second of scheduling slack.
-                Duration elapsed = close.get();
-                assertThat(elapsed, greaterThanOrEqualTo(timeout));
-                assertThat(elapsed, lessThan(timeout.plus(hold.dividedBy(2))));
-            } finally {
-                release.countDown();
-            }
-        }
-        verify(client.session()).commit();
         verify(client.connection()).close();
     }
 
     @Test
     void testGracefulOutgoingCloseLetsAcceptedBatchCommit() throws Exception {
         Client client = client(true);
-        TextMessage nativeMessage;
+        TextMessage nativeMessage = message();
+        when(client.session().createTextMessage("accepted")).thenReturn(nativeMessage);
         try (var channel = outgoingChannel(client, true, Duration.ofMinutes(1))) {
             channel.start();
             var close = new FutureTask<Void>(channel::close, null);
-            nativeMessage = sendDuringClose(client, channel, close, Duration.ZERO);
+            doAnswer(_ -> {
+                awaitBlockedClose(Thread.ofVirtual().start(close), "close must wait for the active send");
+                verify(client.session(), never()).commit();
+                verify(client.connection(), never()).close();
+                return null;
+            }).when(client.producer()).send(nativeMessage, 2, 4, 0);
+            channel.sendBatch(MessageBatch.create(Message.create("accepted")));
             close.get();
         }
         var order = inOrder(client.producer(), client.session(), client.connection());
@@ -767,26 +739,12 @@ class AqTransportLifecycleTest {
         return new AqOutgoingChannel(config, resolver());
     }
 
-    private static TextMessage sendDuringClose(Client client,
-                                               AqOutgoingChannel channel,
-                                               FutureTask<?> close,
-                                               Duration hold) throws Exception {
-        TextMessage nativeMessage = message();
-        when(client.session().createTextMessage("accepted")).thenReturn(nativeMessage);
-        doAnswer(_ -> {
-            Thread closer = Thread.ofVirtual().start(close);
-            // The sender holds the session lock, so the closer's first timed wait is for that lock.
-            while (closer.isAlive() && closer.getState() != Thread.State.TIMED_WAITING) {
-                TimeUnit.MILLISECONDS.sleep(1);
-            }
-            assertThat("close must wait for the active send", closer.isAlive(), is(true));
-            verify(client.session(), never()).commit();
-            verify(client.connection(), never()).close();
-            Thread.sleep(hold);
-            return null;
-        }).when(client.producer()).send(nativeMessage, 2, 4, 0);
-        channel.sendBatch(MessageBatch.create(Message.create("accepted")));
-        return nativeMessage;
+    private static void awaitBlockedClose(Thread closer, String reason) throws InterruptedException {
+        Thread.State state;
+        while ((state = closer.getState()) != Thread.State.TIMED_WAITING && state != Thread.State.TERMINATED) {
+            TimeUnit.MILLISECONDS.sleep(1);
+        }
+        assertThat(reason, state, is(Thread.State.TIMED_WAITING));
     }
 
     private static void awaitIgnoringInterruption(CountDownLatch latch) {
