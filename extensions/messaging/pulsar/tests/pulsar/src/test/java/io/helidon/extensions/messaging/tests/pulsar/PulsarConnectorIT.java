@@ -88,6 +88,7 @@ import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 
 @Testcontainers(disabledWithoutDocker = true)
 class PulsarConnectorIT {
@@ -787,23 +788,31 @@ class PulsarConnectorIT {
     void testSparseBatchFlushesOnTimeoutAndIdleReceivesDoNotDispatchEmptyBatches() throws Exception {
         String topic = uniqueName("timeout-batch");
         String subscription = uniqueName("timeout-batch-reader");
-        List<String> payloads = List.of("first", "second");
+        Duration receiveTimeout = Duration.ofSeconds(1);
         String yaml = batchYaml(topic, subscription, """
                 batch-receive-max-messages: 10
-                receive-timeout: PT1S
-                """);
+                receive-timeout: %s
+                """.formatted(receiveTimeout));
         try (PulsarClient client = newClient();
                 Producer<String> producer = client.newProducer(Schema.STRING).topic(topic).enableBatching(false).create()) {
-            seedBacklog(client, topic, subscription, payloads);
-            ServiceRegistryManager manager = PulsarScenarioRegistry.create(yaml, BatchReceiver.class);
+            seedBacklog(client, topic, subscription, List.of("first"));
+            ServiceRegistryManager manager = PulsarScenarioRegistry.create(yaml, BlockingBatchReceiver.class);
+            BlockingBatchReceiver receiver = manager.registry().get(BlockingBatchReceiver.class);
             try {
-                BatchReceiver receiver = manager.registry().get(BatchReceiver.class);
                 manager.registry().get(MessagingRuntime.class);
+                MessageBatch<String> first = receiver.awaitBatch(WAIT_TIMEOUT);
+                assertThat(first, notNullValue());
+                assertThat(first.messages().stream().map(Message::entity).toList(), is(List.of("first")));
 
+                // The next native receive cannot start until the first handler returns.
+                producer.send("sparse");
+                long released = System.nanoTime();
+                receiver.release();
                 MessageBatch<String> batch = receiver.awaitBatch(WAIT_TIMEOUT);
                 assertThat(batch, notNullValue());
-                assertThat("both messages arrive in one batch below the count and byte thresholds",
-                           batch.messages().stream().map(Message::entity).toList(), is(payloads));
+                assertThat(batch.messages().stream().map(Message::entity).toList(), is(List.of("sparse")));
+                assertThat("sparse delivery waited for the collection timeout",
+                           Duration.ofNanos(receiver.receivedNanos() - released), greaterThanOrEqualTo(receiveTimeout));
                 assertThat(receiver.awaitBatch(NO_MESSAGE_TIMEOUT), nullValue());
 
                 producer.send("after idle");
@@ -811,6 +820,7 @@ class PulsarConnectorIT {
                 assertThat(afterIdle, notNullValue());
                 assertThat(afterIdle.messages().stream().map(Message::entity).toList(), is(List.of("after idle")));
             } finally {
+                receiver.release();
                 manager.shutdown();
             }
             assertSubscriptionEmpty(client, topic, subscription);

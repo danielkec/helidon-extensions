@@ -179,9 +179,11 @@ final class PulsarMessagingTypes {
     static class BlockingBatchReceiver {
         private final BlockingQueue<MessageBatch<String>> batches = new LinkedBlockingQueue<>();
         private final CountDownLatch release = new CountDownLatch(1);
+        private volatile long receivedNanos;
 
         @Messaging.ReceiveFrom(BATCH_INCOMING_CHANNEL)
         void receive(MessageBatch<String> batch) {
+            receivedNanos = System.nanoTime();
             batches.add(batch);
             try {
                 release.await();
@@ -193,6 +195,10 @@ final class PulsarMessagingTypes {
 
         MessageBatch<String> awaitBatch(Duration timeout) throws InterruptedException {
             return batches.poll(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        }
+
+        long receivedNanos() {
+            return receivedNanos;
         }
 
         void release() {
