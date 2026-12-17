@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -63,7 +64,6 @@ import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.lessThan;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class PulsarIncomingChannelTest {
@@ -904,7 +904,14 @@ class PulsarIncomingChannelTest {
         TestContext context = new TestContext(false);
         FakeSource source = batchSource(context, "first", "second");
         CompletableFuture<Void> firstAck = new CompletableFuture<>();
-        CompletableFuture<Void> secondAck = new CompletableFuture<>();
+        AtomicLong secondTimeoutNanos = new AtomicLong(-1);
+        CompletableFuture<Void> secondAck = new CompletableFuture<>() {
+            @Override
+            public Void get(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException {
+                secondTimeoutNanos.set(unit.toNanos(timeout));
+                return super.get(timeout, unit);
+            }
+        };
         source.ackResults.put(source.batch.get(0), firstAck);
         source.ackResults.put(source.batch.get(1), secondAck);
         IncomingChannel connector = new PulsarIncomingChannel(_ -> source.client())
@@ -912,15 +919,13 @@ class PulsarIncomingChannelTest {
                         .settlementTimeout(Duration.ofSeconds(1))
                         .build());
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        long started = System.nanoTime();
         Thread owner = Thread.ofVirtual().start(() -> run(connector, context, failure));
 
         try {
             assertThat(source.acknowledged.await(WAIT.toMillis(), TimeUnit.MILLISECONDS), is(true));
-            CompletableFuture.delayedExecutor(750, TimeUnit.MILLISECONDS).execute(() -> firstAck.complete(null));
             owner.join(WAIT.toMillis());
             assertThat(owner.isAlive(), is(false));
-            assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), lessThan(1500L));
+            assertThat("first acknowledgment exhausted the shared deadline", secondTimeoutNanos.get(), is(0L));
             assertThat(containsFailureType(failure.get(), TimeoutException.class), is(true));
             assertThat(source.receiveCalls.get(), is(1));
             assertThat(context.deliveryCloses.get(), is(1));
