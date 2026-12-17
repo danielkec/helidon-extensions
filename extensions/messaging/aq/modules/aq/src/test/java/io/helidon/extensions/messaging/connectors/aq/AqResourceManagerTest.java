@@ -23,8 +23,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 import javax.jms.Connection;
@@ -106,21 +106,21 @@ class AqResourceManagerTest {
         ConnectionFactory factory = mock(ConnectionFactory.class);
         JMSException unreadable = mock(JMSException.class);
         var classificationFailure = new IllegalStateException("cannot inspect linked exception");
-        Thread waiter = Thread.currentThread();
-        when(unreadable.getLinkedException()).thenAnswer(_ -> {
-            // Hold classification until this test's awaitReady() is parked on the recovery condition.
-            while (!(LockSupport.getBlocker(waiter) instanceof Condition)) {
-                TimeUnit.MILLISECONDS.sleep(1);
-            }
-            throw classificationFailure;
-        });
+        when(unreadable.getLinkedException()).thenThrow(classificationFailure);
         Connection first = connection();
         when(factory.createConnection()).thenReturn(first).thenThrow(unreadable);
-        try (var manager = manager(factory, policy())) {
+        var lock = new ReentrantLock();
+        try (var manager = manager(factory, policy(), lock)) {
             AqResources original = manager.open();
-            assertThat(manager.reconnect(original, disconnected()), is(true));
-            var failure = assertThrows(MessagingException.class, manager::awaitReady);
-            assertThat(failure.getCause(), sameInstance(classificationFailure));
+            // The worker cannot open the replacement until awaitReady joins the condition and releases the lock.
+            lock.lock();
+            try {
+                assertThat(manager.reconnect(original, disconnected()), is(true));
+                var failure = assertThrows(MessagingException.class, manager::awaitReady);
+                assertThat(failure.getCause(), sameInstance(classificationFailure));
+            } finally {
+                lock.unlock();
+            }
             verify(factory, times(2)).createConnection();
         }
     }
@@ -403,10 +403,14 @@ class AqResourceManagerTest {
     }
 
     private static AqResourceManager manager(ConnectionFactory factory, AqReconnectConfig policy) {
+        return manager(factory, policy, new ReentrantLock());
+    }
+
+    private static AqResourceManager manager(ConnectionFactory factory, AqReconnectConfig policy, ReentrantLock lock) {
         AqRuntimeConfig config = AqRuntimeConfig.outgoing(AqConnectorConfig.builder()
                 .name("aq").destination("ORDERS").connectionFactory(factory).reconnect(policy).buildPrototype(),
                 AqOutgoingConfig.builder().connector("aq").channelName("orders").build());
-        return new AqResourceManager(config, new AqResourceResolver(mock(ServiceRegistry.class)));
+        return new AqResourceManager(config, new AqResourceResolver(mock(ServiceRegistry.class)), lock);
     }
 
     private static AqReconnectConfig policy() {
