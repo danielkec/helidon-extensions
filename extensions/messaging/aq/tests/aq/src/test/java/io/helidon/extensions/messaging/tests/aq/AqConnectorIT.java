@@ -27,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -501,16 +502,19 @@ class AqConnectorIT {
 
     @Test
     void adtMessagesSupportDeliveryDelay() throws Exception {
-        Receiver receiver = new Receiver();
-        ServiceRegistryManager manager = runtime("DELAY_ADT_QUEUE", "payload-type: ADT", "", receiver);
+        ServiceRegistryManager sender = runtime("DELAY_ADT_QUEUE", "payload-type: ADT", "", null);
         AqAdt payload = AqAdt.create(database.schema() + ".AQ_TEST_EVENT",
                                      List.of("delayed ADT", new BigDecimal("42")));
         String exceptionQueue = database.schema() + ".ADT_EXCEPTION_QUEUE";
-        messaging(manager).emit("outgoing", AqMessage.builder(payload).deliveryDelay(Duration.ofSeconds(3))
-                .exceptionQueue(exceptionQueue).build());
+        String correlationId = UUID.randomUUID().toString();
+        messaging(sender).emit("outgoing", AqMessage.builder(payload).deliveryDelay(Duration.ofSeconds(3))
+                .correlationId(correlationId).exceptionQueue(exceptionQueue).build());
 
-        assertThat(receiver.messages.poll(200, TimeUnit.MILLISECONDS), nullValue());
+        assertScheduledDelay("DELAY_ADT_TAB", correlationId, 3);
+        Receiver receiver = new Receiver();
+        runtime("DELAY_ADT_QUEUE", "payload-type: ADT", "", receiver);
         AqMessage<?> received = receiver.await();
+        assertThat(received.correlationId(), is(Optional.of(correlationId)));
         assertThat(received.entity(), instanceOf(AqAdt.class));
         assertThat(((AqAdt) received.entity()).attributes(), is(payload.attributes()));
         assertReceivedOracleMetadata(received);
@@ -525,18 +529,15 @@ class AqConnectorIT {
         ServiceRegistryManager sender = runtime("DELAY_XML_QUEUE", "payload-type: XML", "", null);
         AqXml payload = AqXml.create("<event>delayed XML</event>");
         String exceptionQueue = database.schema() + ".XML_EXCEPTION_QUEUE";
+        String correlationId = UUID.randomUUID().toString();
         messaging(sender).emit("outgoing", AqMessage.builder(payload).deliveryDelay(Duration.ofSeconds(3))
-                .exceptionQueue(exceptionQueue).build());
+                .correlationId(correlationId).exceptionQueue(exceptionQueue).build());
 
-        // Inspect the persisted schedule before starting the consumer, even if the delay has already elapsed.
-        try (var connection = database.dataSource().getConnection(); var statement = connection.createStatement();
-             var result = statement.executeQuery("SELECT ROUND((DELAY - ENQ_TIME) * 86400) FROM AQ$DELAY_XML_TAB")) {
-            assertThat(result.next(), is(true));
-            assertThat("scheduled XML delivery delay in seconds", result.getInt(1), is(3));
-        }
+        assertScheduledDelay("DELAY_XML_TAB", correlationId, 3);
         Receiver receiver = new Receiver();
         runtime("DELAY_XML_QUEUE", "payload-type: XML", "", receiver);
         AqMessage<?> received = receiver.await();
+        assertThat(received.correlationId(), is(Optional.of(correlationId)));
         assertThat(received.entity(), instanceOf(AqXml.class));
         var document = DocumentBuilderFactory.newInstance().newDocumentBuilder()
                 .parse(new InputSource(new StringReader(((AqXml) received.entity()).text())));
@@ -1406,6 +1407,19 @@ class AqConnectorIT {
             }
         }
         throw new AssertionError("AQ durable subscription was not created");
+    }
+
+    private void assertScheduledDelay(String table, String correlationId, int seconds) throws Exception {
+        // Check the persisted schedule before starting the consumer, even if the delay has already elapsed.
+        String sql = "SELECT ROUND((DELAY - ENQ_TIME) * 86400) FROM AQ$" + table + " WHERE CORR_ID = ?";
+        try (var connection = database.dataSource().getConnection(); var statement = connection.prepareStatement(sql)) {
+            statement.setString(1, correlationId);
+            try (var result = statement.executeQuery()) {
+                assertThat("scheduled message in " + table, result.next(), is(true));
+                assertThat("scheduled delivery delay in seconds", result.getInt(1), is(seconds));
+                assertThat(result.next(), is(false));
+            }
+        }
     }
 
     private void awaitMessageState(String table, String state) throws Exception {
