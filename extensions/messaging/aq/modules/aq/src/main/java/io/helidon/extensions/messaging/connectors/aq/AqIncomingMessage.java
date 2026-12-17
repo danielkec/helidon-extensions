@@ -64,7 +64,7 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
                               Message message, AqMessageMetadata.ReadMode mode) {
         Objects.requireNonNull(message);
         this.properties = mode.properties(message);
-        this.entity = entity == null || serializedEntity != null ? null : AqValues.body(entity);
+        this.entity = serializedEntity == null ? entity : null;
         this.serializedEntity = serializedEntity;
         this.bodyAvailable = mode == AqMessageMetadata.ReadMode.STRICT;
         this.headers = AqValues.headers(this.properties);
@@ -92,9 +92,9 @@ final class AqIncomingMessage<T> implements AqMessage<T> {
         }
     }
 
-    static AqIncomingMessage<?> incoming(Object entity, AqValues.ObjectSnapshot serialized,
+    static AqIncomingMessage<?> incoming(Object detachedBody, AqValues.ObjectSnapshot serialized,
                                          Message message, AqMessageMetadata.ReadMode mode) {
-        return new AqIncomingMessage<>(entity, serialized, message, mode);
+        return new AqIncomingMessage<>(detachedBody, serialized, message, mode);
     }
 
     @Override

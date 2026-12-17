@@ -176,6 +176,7 @@ class AqMessageMapperTest {
             return 1;
         }).when(nativeMessage).readBytes(any(byte[].class), anyInt());
         AqMessage<?> message = AqMessageMapper.fromNative(nativeMessage, config(AqPayloadType.JMS, false));
+        ((byte[]) message.entity())[0] = 9;
         assertThat((byte[]) message.entity(), is(new byte[]{1, 2, 3}));
 
         when(nativeMessage.getBodyLength()).thenReturn(1_048_577L);
@@ -194,6 +195,24 @@ class AqMessageMapperTest {
         when(nativeMessage.readBytes(any(byte[].class), anyInt())).thenReturn(0);
         assertThrows(MessagingException.class,
                      () -> AqMessageMapper.fromNative(nativeMessage, config(AqPayloadType.JMS, false)));
+    }
+
+    @Test
+    void jmsWritesCannotModifyGenericOrAqMessageBytes() throws Exception {
+        byte[] source = {1, 2};
+        for (Message<byte[]> message : List.of(Message.create(source), AqMessage.create(source))) {
+            Session session = mock(Session.class);
+            BytesMessage outgoing = mock(BytesMessage.class);
+            when(session.createBytesMessage()).thenReturn(outgoing);
+            AqMessageMapper.toNative(session, message, config(AqPayloadType.JMS, false));
+
+            var written = ArgumentCaptor.forClass(byte[].class);
+            verify(outgoing).writeBytes(written.capture());
+            assertThat(written.getValue(), is(new byte[]{1, 2}));
+            written.getValue()[0] = 9;
+            assertThat(message.entity(), is(new byte[]{1, 2}));
+            assertThat(source, is(new byte[]{1, 2}));
+        }
     }
 
     @Test
@@ -455,6 +474,8 @@ class AqMessageMapperTest {
         assertThat(attributes.getValue()[0], is(new BigDecimal("42")));
         assertThat((byte[]) attributes.getValue()[1], is(new byte[]{1, 2}));
         assertThat(attributes.getValue()[2] == null, is(true));
+        ((byte[]) attributes.getValue()[1])[0] = 9;
+        assertThat((byte[]) entity.attributes().get(1), is(new byte[]{1, 2}));
     }
 
     @Test

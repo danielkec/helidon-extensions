@@ -159,7 +159,8 @@ final class AqSqlMapper {
                 return AqXml.create(xml.getString());
             }
         }
-        return AqValues.sqlValue(value);
+        // AqAdt copies RAW attributes before the containing JDBC array is released.
+        return value instanceof byte[] ? value : AqValues.sqlValue(value);
     }
 
     private static List<Object> detachAttributes(Object values, int maxBodyBytes, int maxLobCharacters) throws SQLException {
@@ -222,7 +223,8 @@ final class AqSqlMapper {
             nativeClob.setString(1, clob.text());
             return nativeClob;
         }
-        return AqValues.sqlValue(value);
+        // The enclosing AqAdt.attributes() snapshot already isolated mutable JDBC values.
+        return value;
     }
 
     private static AQjmsSession aqSession(Session session) {

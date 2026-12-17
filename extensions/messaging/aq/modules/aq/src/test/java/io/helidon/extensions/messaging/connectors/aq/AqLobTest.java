@@ -52,6 +52,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -131,6 +132,23 @@ class AqLobTest {
         verify(clob).free();
         verify(national).free();
         verify(array).free();
+    }
+
+    @Test
+    void snapshotsRawElementsBeforeFreeingTheSqlArray() throws Exception {
+        byte[] raw = {1, 2};
+        OracleArray array = mock(OracleArray.class);
+        when(array.getSQLTypeName()).thenReturn("APP.RAW_VALUES");
+        when(array.getArray(Map.of())).thenReturn(new Object[]{raw});
+        doAnswer(_ -> {
+            raw[0] = 9;
+            return null;
+        }).when(array).free();
+
+        OracleData data = detach(struct("APP.ENVELOPE", array), 4);
+        verify(array).free();
+        AqAdt values = (AqAdt) snapshot(data).attributes().getFirst();
+        assertThat((byte[]) values.attributes().getFirst(), is(new byte[]{1, 2}));
     }
 
     @Test

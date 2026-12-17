@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import javax.jms.BytesMessage;
 import javax.jms.MapMessage;
 import javax.jms.ObjectMessage;
 import javax.jms.Session;
@@ -31,6 +32,7 @@ import io.helidon.messaging.Message;
 import io.helidon.messaging.MessagingException;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.sameInstance;
@@ -96,6 +98,31 @@ class AqPayloadConverterTest {
             assertThat((byte[]) ((Map<?, ?>) message.entity()).get(9), is(new byte[]{1, 2}));
             assertThrows(UnsupportedOperationException.class, first::clear);
         }
+    }
+
+    @Test
+    void converterRetainsItsArraysAcrossReceiveAndSend() throws Exception {
+        byte[] converted = {1, 2};
+        AqPayloadConverter converter = mock(AqPayloadConverter.class);
+        when(converter.fromPayload("order")).thenReturn(converted);
+        when(converter.toPayload(any())).thenReturn(converted);
+        TextMessage incoming = mock(TextMessage.class);
+        when(incoming.getText()).thenReturn("order");
+        when(incoming.getPropertyNames()).thenReturn(Collections.emptyEnumeration());
+        AqRuntimeConfig config = config(converter);
+        AqMessage<?> received = AqMessageMapper.fromNative(incoming, config);
+        converted[0] = 3;
+        assertThat((byte[]) received.entity(), is(new byte[]{1, 2}));
+
+        Session session = mock(Session.class);
+        BytesMessage outgoing = mock(BytesMessage.class);
+        when(session.createBytesMessage()).thenReturn(outgoing);
+        AqMessageMapper.toNative(session, received, config);
+        var written = ArgumentCaptor.forClass(byte[].class);
+        verify(outgoing).writeBytes(written.capture());
+        assertThat(written.getValue(), is(new byte[]{3, 2}));
+        written.getValue()[1] = 4;
+        assertThat(converted, is(new byte[]{3, 2}));
     }
 
     @Test

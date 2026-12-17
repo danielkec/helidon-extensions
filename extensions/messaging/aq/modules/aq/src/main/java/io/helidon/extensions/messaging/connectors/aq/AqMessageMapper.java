@@ -50,8 +50,8 @@ final class AqMessageMapper {
         try {
             Object body = readBody(message, config);
             if (config.payloadConverter().isPresent()) {
-                body = Objects.requireNonNull(config.payloadConverter().orElseThrow().fromPayload(body),
-                                              "AQ incoming payload converter result");
+                Object converted = config.payloadConverter().orElseThrow().fromPayload(body);
+                body = AqValues.body(Objects.requireNonNull(converted, "AQ incoming payload converter result"));
             }
             AqValues.ObjectSnapshot serialized = message instanceof ObjectMessage && config.payloadConverter().isEmpty()
                     ? AqValues.serialize((Serializable) body) : null;
@@ -79,7 +79,7 @@ final class AqMessageMapper {
         javax.jms.Message result = null;
         try {
             result = incoming != null && incoming.objectBody() && config.payloadConverter().isEmpty()
-                    ? createObject(session, entity, config) : createBody(session, entity, config);
+                    ? createObject(session, entity, config) : createBody(session, entity, aq, config);
             options.applyTo(result);
             if (aq != null) {
                 if (aq.correlationId().isPresent()) {
@@ -188,7 +188,7 @@ final class AqMessageMapper {
         throw new MessagingException("Unsupported AQ message type: " + message.getClass().getName());
     }
 
-    private static javax.jms.Message createBody(Session session, Object entity, AqRuntimeConfig config)
+    private static javax.jms.Message createBody(Session session, Object entity, AqMessage<?> original, AqRuntimeConfig config)
             throws JMSException, SQLException {
         if (entity == null) {
             if (config.payloadType() != AqPayloadType.JMS) {
@@ -207,7 +207,8 @@ final class AqMessageMapper {
         }
         if (entity instanceof byte[] bytes) {
             BytesMessage result = session.createBytesMessage();
-            result.writeBytes(bytes.clone());
+            // Only AQ envelopes guarantee a fresh array on each entity read.
+            result.writeBytes(original != null && config.payloadConverter().isEmpty() ? bytes : bytes.clone());
             return result;
         }
         if (entity instanceof ByteBuffer buffer) {
