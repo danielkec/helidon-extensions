@@ -135,60 +135,6 @@ class AqTransportLifecycleTest {
     }
 
     @Test
-    void testDrainWaitsForDeliveryBeforeCommitAndReleasesAdmissionAfterSettlement() throws Exception {
-        Client client = client(true);
-        TextMessage nativeMessage = message();
-        AtomicReference<Thread> receiveOwner = new AtomicReference<>();
-        AtomicReference<Thread> settlementOwner = new AtomicReference<>();
-        when(client.consumer().receive(100)).thenAnswer(_ -> {
-            receiveOwner.set(Thread.currentThread());
-            return nativeMessage;
-        });
-        doAnswer(_ -> {
-            settlementOwner.set(Thread.currentThread());
-            return null;
-        }).when(client.session()).commit();
-        ConnectorDelivery delivery = mock(ConnectorDelivery.class);
-        CountDownLatch awaiting = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        doAnswer(_ -> {
-            awaiting.countDown();
-            release.await();
-            return null;
-        }).when(delivery).await();
-        ConnectorDeliveryReservation reservation = reservation(delivery);
-        AqIncomingChannel channel = new AqIncomingChannel(config(client.factory(), true), resolver());
-        FutureTask<Void> run = new FutureTask<>(() -> {
-            channel.run(context(reservation));
-            return null;
-        });
-        Thread runner = Thread.ofVirtual().start(run);
-        try {
-            assertThat(awaiting.await(2, TimeUnit.SECONDS), is(true));
-            verify(client.consumer(), times(1)).receive(100);
-            verify(client.session(), never()).commit();
-            verify(delivery, never()).close();
-            channel.drain();
-            assertThat(run.isDone(), is(false));
-            release.countDown();
-            run.get(2, TimeUnit.SECONDS);
-        } finally {
-            release.countDown();
-            channel.forceClose();
-            runner.join(Duration.ofSeconds(2));
-            channel.close();
-        }
-        assertThat(runner.isAlive(), is(false));
-        assertThat(settlementOwner.get(), sameInstance(receiveOwner.get()));
-        var order = inOrder(client.session(), delivery, reservation, client.connection());
-        order.verify(client.session()).commit();
-        order.verify(delivery).close();
-        order.verify(reservation).close();
-        order.verify(client.connection()).close();
-        verify(client.consumer(), times(1)).receive(100);
-    }
-
-    @Test
     void testFailedDeliveryRollsBackBeforeAdmissionIsReleased() throws Exception {
         Client client = client(true);
         TextMessage nativeMessage = message();
@@ -249,44 +195,6 @@ class AqTransportLifecycleTest {
 
         verify(client.session()).recover();
         verify(nativeMessage, never()).acknowledge();
-    }
-
-    @Test
-    void testDrainDuringReceiveSettlesAlreadyAcquiredMessage() throws Exception {
-        Client client = client(true);
-        CountDownLatch receiving = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        TextMessage nativeMessage = message();
-        when(client.consumer().receive(100)).thenAnswer(_ -> {
-            receiving.countDown();
-            awaitIgnoringInterruption(release);
-            return nativeMessage;
-        });
-        ConnectorDelivery delivery = mock(ConnectorDelivery.class);
-        ConnectorDeliveryReservation reservation = reservation(delivery);
-        AqIncomingChannel channel = new AqIncomingChannel(config(client.factory(), true), resolver());
-        FutureTask<Void> run = new FutureTask<>(() -> {
-            channel.run(context(reservation));
-            return null;
-        });
-        Thread runner = Thread.ofVirtual().start(run);
-        try {
-            assertThat(receiving.await(2, TimeUnit.SECONDS), is(true));
-            channel.drain();
-            release.countDown();
-            run.get(2, TimeUnit.SECONDS);
-        } finally {
-            release.countDown();
-            channel.forceClose();
-            runner.join(Duration.ofSeconds(2));
-            channel.close();
-        }
-
-        assertThat(runner.isAlive(), is(false));
-        verify(reservation).start(any(MessageBatch.class));
-        verify(client.session()).commit();
-        verify(client.session(), never()).rollback();
-        verify(reservation).close();
     }
 
     @Test

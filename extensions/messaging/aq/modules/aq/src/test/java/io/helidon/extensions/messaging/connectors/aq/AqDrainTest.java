@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.LockSupport;
 
@@ -142,6 +143,7 @@ class AqDrainTest {
             channel.drain();
             assertThat(interrupted.await(2, TimeUnit.SECONDS), is(true));
             verify(reservation, never()).start(any(MessageBatch.class));
+            verify(reservation, never()).close();
             verify(client.session(), never()).commit();
             verify(client.connection(), never()).close();
             releaseReceive.countDown();
@@ -157,9 +159,11 @@ class AqDrainTest {
         var order = inOrder(reservation, client.session(), client.connection());
         order.verify(reservation).start(any(MessageBatch.class));
         order.verify(client.session()).commit();
+        order.verify(reservation).close();
         order.verify(client.connection()).close();
         verify(client.session(), never()).rollback();
         verify(client.consumer(), never()).close();
+        verify(client.consumer()).receive(30_000);
     }
 
     @Test
@@ -243,7 +247,15 @@ class AqDrainTest {
     void testDrainDuringDeliveryPreservesSessionUntilCommit() throws Exception {
         Client client = client();
         TextMessage message = message();
-        when(client.consumer().receive(30_000)).thenReturn(message);
+        AtomicReference<Thread> receiveOwner = new AtomicReference<>();
+        when(client.consumer().receive(30_000)).thenAnswer(_ -> {
+            receiveOwner.set(Thread.currentThread());
+            return message;
+        });
+        doAnswer(_ -> {
+            assertThat(Thread.currentThread(), sameInstance(receiveOwner.get()));
+            return null;
+        }).when(client.session()).commit();
         CountDownLatch delivering = new CountDownLatch(1);
         CountDownLatch releaseDelivery = new CountDownLatch(1);
         ConnectorDelivery delivery = mock(ConnectorDelivery.class);
@@ -252,14 +264,18 @@ class AqDrainTest {
             releaseDelivery.await();
             return null;
         }).when(delivery).await();
-        ConnectorDeliveryReservation reservation = reservation();
+        ConnectorDeliveryReservation reservation = mock(ConnectorDeliveryReservation.class);
         when(reservation.start(any(MessageBatch.class))).thenReturn(delivery);
         AqIncomingChannel channel = incoming(client);
         FutureTask<Void> run = run(channel, reservation);
         Thread runner = Thread.ofVirtual().start(run);
         try {
             assertThat(delivering.await(2, TimeUnit.SECONDS), is(true));
+            verify(client.consumer()).receive(30_000);
             channel.drain();
+            assertThat(run.isDone(), is(false));
+            verify(delivery, never()).close();
+            verify(reservation, never()).close();
             verify(client.consumer(), never()).close();
             verify(client.connection(), never()).close();
             verify(client.session(), never()).commit();
@@ -273,8 +289,10 @@ class AqDrainTest {
         }
 
         assertThat(runner.isAlive(), is(false));
-        var order = inOrder(client.session(), client.connection());
+        var order = inOrder(client.session(), delivery, reservation, client.connection());
         order.verify(client.session()).commit();
+        order.verify(delivery).close();
+        order.verify(reservation).close();
         order.verify(client.connection()).close();
         verify(client.consumer(), never()).close();
         verify(client.consumer()).receive(30_000);
