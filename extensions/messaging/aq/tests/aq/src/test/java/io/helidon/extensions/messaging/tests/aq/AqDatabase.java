@@ -224,11 +224,22 @@ final class AqDatabase implements AutoCloseable {
                     return true; // Oracle marked the session for termination.
                 }
                 // Oracle Free can also report ORA-00026 for a session that disappeared after selection.
-                if (e.getErrorCode() == 30 || (e.getErrorCode() == 26 && !liveSessions(connection).contains(session))) {
+                if (e.getErrorCode() == 30 || (e.getErrorCode() == 26 && sessionDisappeared(connection, session, e))) {
                     return false;
                 }
                 throw e;
             }
+        }
+    }
+
+    private boolean sessionDisappeared(Connection connection, String session, SQLException failure) throws SQLException {
+        try {
+            return !liveSessions(connection).contains(session);
+        } catch (SQLException | RuntimeException recheckFailure) {
+            if (recheckFailure != failure) {
+                failure.addSuppressed(recheckFailure);
+            }
+            throw failure;
         }
     }
 
