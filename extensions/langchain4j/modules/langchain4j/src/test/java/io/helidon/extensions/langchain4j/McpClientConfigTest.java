@@ -27,6 +27,7 @@ import io.helidon.webclient.context.WebClientContextService;
 import org.junit.jupiter.api.Test;
 
 import static io.helidon.common.media.type.MediaTypes.APPLICATION_YAML;
+import static io.helidon.common.testing.junit5.OptionalMatcher.optionalEmpty;
 import static io.helidon.common.testing.junit5.OptionalMatcher.optionalValue;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -200,32 +201,40 @@ public class McpClientConfigTest {
     }
 
     @Test
-    void testMcpClientDefaults() {
-        var config = McpClientConfig.builder().uri(URI.create("http://localhost/mcp")).build();
-        assertThat(config.clientName(), optionalValue(is("langchain4j")));
-        assertThat(config.clientVersion(), optionalValue(is("1.0")));
-        assertThat(config.initializationTimeout(), optionalValue(is(Duration.ofSeconds(30))));
-        assertThat(config.toolExecutionTimeout(), optionalValue(is(Duration.ofSeconds(60))));
-        assertThat(config.resourcesTimeout(), optionalValue(is(Duration.ofSeconds(60))));
-        assertThat(config.promptsTimeout(), optionalValue(is(Duration.ofSeconds(60))));
-        assertThat(config.pingTimeout(), optionalValue(is(Duration.ofSeconds(10))));
-        assertThat(config.reconnectInterval(), optionalValue(is(Duration.ofSeconds(5))));
-        assertThat(config.toolExecutionTimeoutErrorMessage(), optionalValue(is("There was a timeout executing the tool")));
-        assertThat(config.logRequests(), optionalValue(is(false)));
-        assertThat(config.logResponses(), optionalValue(is(false)));
-        assertThat(config.autoHealthCheck(), is(true));
+    void testOmittedClientOptions() {
+        assertOmittedOptions(McpClientConfig.builder().uri(URI.create("http://localhost/mcp")).build());
+        assertOmittedOptions(McpClientConfig.create(Config.just("uri: http://localhost/mcp", APPLICATION_YAML)));
     }
 
     @Test
-    void testExplicitZeroOverrides() {
+    void testExplicitZeroTimeoutsAndDisabledLogging() {
         var config = McpClientConfig.create(Config.just("""
                 uri: http://localhost/mcp
                 tool-execution-timeout: PT0S
                 resources-timeout: PT0S
                 prompts-timeout: PT0S
+                log-requests: false
+                log-responses: false
                 """, APPLICATION_YAML));
         assertThat(config.toolExecutionTimeout(), optionalValue(is(Duration.ZERO)));
         assertThat(config.resourcesTimeout(), optionalValue(is(Duration.ZERO)));
         assertThat(config.promptsTimeout(), optionalValue(is(Duration.ZERO)));
+        assertThat(config.logRequests(), optionalValue(is(false)));
+        assertThat(config.logResponses(), optionalValue(is(false)));
+    }
+
+    private static void assertOmittedOptions(McpClientConfig config) {
+        assertThat(config.clientName(), optionalEmpty());
+        assertThat(config.clientVersion(), optionalEmpty());
+        assertThat(config.initializationTimeout(), optionalEmpty());
+        assertThat(config.toolExecutionTimeout(), optionalEmpty());
+        assertThat(config.resourcesTimeout(), optionalEmpty());
+        assertThat(config.promptsTimeout(), optionalEmpty());
+        assertThat(config.pingTimeout(), optionalEmpty());
+        assertThat(config.reconnectInterval(), optionalEmpty());
+        assertThat(config.toolExecutionTimeoutErrorMessage(), optionalEmpty());
+        assertThat(config.logRequests(), optionalEmpty());
+        assertThat(config.logResponses(), optionalEmpty());
+        assertThat(config.autoHealthCheck(), is(true));
     }
 }

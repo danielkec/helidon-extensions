@@ -2,7 +2,9 @@
 
 ## Description
 
-Configuration for LangChain4j MCP (Model Context Protocol) clients
+Configuration for LangChain4j MCP (Model Context Protocol) clients.
+LangChain4j supplies the defaults for omitted client name, version, timeouts, reconnect interval,
+tool timeout message and logging options.
 
 ## Configuration options
 
@@ -41,7 +43,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>Duration</code>
 </td>
-<td>The timeout to apply when waiting for a ping response. Defaults to 10 seconds.</td>
+<td>The timeout to apply when waiting for a ping response</td>
 </tr>
 <tr>
 <td>
@@ -50,7 +52,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>String</code>
 </td>
-<td>Sets the version string that the client will use to identify itself to the MCP server in the initialization message. Defaults to 1.0.</td>
+<td>Sets the version string that the client will use to identify itself to the MCP server in the initialization message</td>
 </tr>
 <tr>
 <td>
@@ -68,7 +70,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>Boolean</code>
 </td>
-<td>Whether to log response traffic. Defaults to false.</td>
+<td>Whether to log response traffic</td>
 </tr>
 <tr>
 <td>
@@ -77,7 +79,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>Duration</code>
 </td>
-<td>The delay before attempting to reconnect after a failed connection. Defaults to 5 seconds.</td>
+<td>The delay before attempting to reconnect after a failed connection</td>
 </tr>
 <tr>
 <td>
@@ -95,7 +97,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>Duration</code>
 </td>
-<td>The timeout for prompt-related operations (listing prompts as well as rendering the contents of a prompt). Defaults to 60 seconds.</td>
+<td>The timeout for prompt-related operations (listing prompts as well as rendering the contents of a prompt)</td>
 </tr>
 <tr>
 <td>
@@ -104,7 +106,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>String</code>
 </td>
-<td>Sets the name that the client will use to identify itself to the MCP server in the initialization message. Defaults to langchain4j.</td>
+<td>Sets the name that the client will use to identify itself to the MCP server in the initialization message</td>
 </tr>
 <tr>
 <td>
@@ -113,7 +115,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>Duration</code>
 </td>
-<td>Sets the timeout for resource-related operations (listing resources as well as reading the contents of a resource). Defaults to 60 seconds.</td>
+<td>Sets the timeout for resource-related operations (listing resources as well as reading the contents of a resource)</td>
 </tr>
 <tr>
 <td>
@@ -122,7 +124,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>Boolean</code>
 </td>
-<td>Whether to log request traffic. Defaults to false.</td>
+<td>Whether to log request traffic</td>
 </tr>
 <tr>
 <td>
@@ -143,7 +145,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>String</code>
 </td>
-<td>The error message to return when a tool execution times out. Defaults to "There was a timeout executing the tool".</td>
+<td>The error message to return when a tool execution times out</td>
 </tr>
 <tr>
 <td>
@@ -161,7 +163,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>Duration</code>
 </td>
-<td>Sets the timeout for tool execution. Defaults to 60 seconds.</td>
+<td>Sets the timeout for tool execution</td>
 </tr>
 <tr>
 <td>
@@ -170,7 +172,7 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 <td>
 <code>Duration</code>
 </td>
-<td>Sets the timeout for initializing the client. Defaults to 30 seconds.</td>
+<td>Sets the timeout for initializing the client</td>
 </tr>
 </tbody>
 </table>

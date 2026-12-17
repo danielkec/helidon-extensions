@@ -17,6 +17,8 @@
 package io.helidon.extensions.langchain4j;
 
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -35,10 +37,13 @@ import io.helidon.webserver.http.ServerResponse;
 import dev.langchain4j.mcp.client.McpClient;
 import dev.langchain4j.mcp.client.transport.http.StreamableHttpMcpTransport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import static io.helidon.common.media.type.MediaTypes.APPLICATION_YAML;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,6 +54,7 @@ class McpClientFactoryTest {
     void testDefaultTransportUsesNativeConfigurationAndContextService() {
         try (McpServer server = new McpServer(false)) {
             McpClientFactory factory = factory(server, """
+                    auto-health-check: false
                     web-client:
                       default-headers:
                         Authorization: Bearer static-identity
@@ -64,9 +70,11 @@ class McpClientFactoryTest {
                 context.register("bearer", "Bearer test-caller");
                 assertThat(Contexts.runInContext(context, () -> {
                     McpClient client = factory.services().getFirst().get();
+                    client.checkHealth();
                     return client.listTools();
                 }), empty());
                 assertThat(server.initializeAuthorization.get(), is("Bearer test-caller"));
+                assertThat(server.pingAuthorization.get(), is("Bearer test-caller"));
                 assertThat(server.authorization.get(), is("Bearer test-caller"));
                 assertThat(server.clientHeader.get(), is("native-client"));
             } finally {
@@ -99,7 +107,7 @@ class McpClientFactoryTest {
     }
 
     @Test
-    void testDisabledAutomaticHealthCheck() throws Exception {
+    void testDisabledHealthCheckSkipsScheduling() throws Exception {
         try (McpServer server = new McpServer(false);
              var transport = StreamableHttpMcpTransport.builder().url(server.uri()).build()) {
             var config = McpClientFactory.configure(configuration(server, "auto-health-check: false"))
@@ -111,6 +119,27 @@ class McpClientFactoryTest {
                     .autoHealthCheckInterval(Duration.ZERO)
                     .build()) {
                 assertThat(client.listTools(), empty());
+            }
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    void testConfiguredInitializationTimeout() {
+        try (McpServer server = new McpServer(false)) {
+            var factory = factory(server, """
+                    protocol-version: "2025-11-25"
+                    auto-health-check: false
+                    """);
+            server.holdInitialization = true;
+            try {
+                // Keep the handshake open until the configured two seconds expire. LangChain4j defaults to 30 seconds.
+                long start = System.nanoTime();
+                var failure = assertThrows(RuntimeException.class, factory::services);
+                assertThat(failure.getCause(), instanceOf(TimeoutException.class));
+                assertThat(System.nanoTime() - start, greaterThanOrEqualTo(Duration.ofSeconds(2).toNanos()));
+            } finally {
+                factory.close();
             }
         }
     }
@@ -249,7 +278,10 @@ class McpClientFactoryTest {
         private final String scheme;
         private final AtomicReference<String> authorization = new AtomicReference<>();
         private final AtomicReference<String> initializeAuthorization = new AtomicReference<>();
+        private final AtomicReference<String> pingAuthorization = new AtomicReference<>();
         private final AtomicReference<String> clientHeader = new AtomicReference<>();
+        private final CountDownLatch releaseInitialization = new CountDownLatch(1);
+        private volatile boolean holdInitialization;
 
         private McpServer(boolean tls) {
             scheme = tls ? "https" : "http";
@@ -273,6 +305,7 @@ class McpClientFactoryTest {
 
         @Override
         public void close() {
+            releaseInitialization.countDown();
             server.stop();
         }
 
@@ -296,10 +329,21 @@ class McpClientFactoryTest {
             String result;
             if (body.contains("\"initialize\"")) {
                 initializeAuthorization.set(request.headers().first(HeaderNames.AUTHORIZATION).orElse(""));
+                if (holdInitialization) {
+                    try {
+                        releaseInitialization.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
                 result = """
                         {"protocolVersion":"2025-11-25","capabilities":{"tools":{}},
                          "serverInfo":{"name":"factory-test","version":"1"}}
                         """;
+            } else if (body.contains("\"ping\"")) {
+                pingAuthorization.set(request.headers().first(HeaderNames.AUTHORIZATION).orElse(""));
+                result = "{}";
             } else {
                 authorization.set(request.headers().first(HeaderNames.AUTHORIZATION).orElse(""));
                 clientHeader.set(request.headers().first(HeaderNames.create("X-Client")).orElse(""));

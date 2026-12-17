@@ -240,8 +240,7 @@ langchain4j:
 Configured MCP clients use Helidon WebClient for Streamable HTTP connections.
 Applications upgrading from the JDK transport that need HTTP/2 over TLS must add
 `io.helidon.webclient:helidon-webclient-http2`. For modular applications, declare
-`requires io.helidon.webclient.http2;` in `module-info.java`. See the
-[HTTP/2 configuration example](../modules/http-client/README.md#connecting-to-an-http2-endpoint).
+`requires io.helidon.webclient.http2;` in `module-info.java`.
 Configure its native services, TLS and timeouts under the client's `web-client`
 node. MCP defaults to a 60-second connect timeout and disables redirects.
 HTTP/1.1 and HTTP/2 use the WebClient read timeout of 30 seconds in Helidon 27.0.0.
@@ -288,11 +287,15 @@ original bearer token has expired, recovery can fail even when the current reque
 carries a renewed token. Disabling automatic health checks does not change this
 request-triggered recovery.
 
-Configure static request headers under `web-client.default-headers`. Set connect
-and read timeouts under `web-client` and operation timeouts on the MCP client.
+Configure static request headers under `web-client.default-headers`. If the
+context service supplies a value for the same header, that value takes precedence.
+For example, with the configuration above, adding a default `Authorization`
+header makes requests without a caller token use the configured credentials.
 
-See the [HTTP client module](../modules/http-client/README.md) for direct adapter
-usage and the bearer/tracing integration test.
+Set connect and read timeouts under `web-client` and operation timeouts on the MCP client.
+
+The [HTTP client README](https://github.com/helidon-io/helidon-extensions/blob/main/extensions/langchain4j/modules/http-client/README.md)
+covers HTTP/2 configuration, direct adapter usage and the bearer/tracing integration test.
 
 ### Configuration Migration Guide
 

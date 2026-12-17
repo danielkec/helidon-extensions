@@ -27,6 +27,8 @@ import io.helidon.webclient.api.WebClientConfig;
 
 /**
  * Configuration for LangChain4j MCP (Model Context Protocol) clients.
+ * LangChain4j supplies the defaults for omitted client name, version, timeouts, reconnect interval,
+ * tool timeout message and logging options.
  */
 @Prototype.Configured
 @Prototype.Blueprint(decorator = McpClientSupport.McpClientDecorator.class)
@@ -80,23 +82,19 @@ interface McpClientConfigBlueprint {
     /**
      * Sets the name that the client will use to identify itself to the
      * MCP server in the initialization message.
-     * Defaults to {@code langchain4j}.
      *
      * @return client name
      */
     @Option.Configured
-    @Option.Default("langchain4j")
     Optional<String> clientName();
 
     /**
      * Sets the version string that the client will use to identify
      * itself to the MCP server in the initialization message.
-     * Defaults to {@code 1.0}.
      *
      * @return client version
      */
     @Option.Configured
-    @Option.Default("1.0")
     Optional<String> clientVersion();
 
     /**
@@ -120,66 +118,54 @@ interface McpClientConfigBlueprint {
 
     /**
      * Sets the timeout for initializing the client.
-     * Defaults to 30 seconds.
      *
      * @return initialization timeout
      */
     @Option.Configured
-    @Option.Default("PT30S")
     Optional<Duration> initializationTimeout();
 
     /**
      * Sets the timeout for tool execution.
      * This value applies to each tool execution individually.
      * A value of zero seconds means no timeout.
-     * Defaults to 60 seconds.
      *
      * @return tool execution timeout
      */
     @Option.Configured
-    @Option.Default("PT60S")
     Optional<Duration> toolExecutionTimeout();
 
     /**
      * Sets the timeout for resource-related operations (listing resources as well as reading the contents of a resource).
      * A value of zero seconds means no timeout.
-     * Defaults to 60 seconds.
      *
      * @return resources timeout
      */
     @Option.Configured
-    @Option.Default("PT60S")
     Optional<Duration> resourcesTimeout();
 
     /**
      * The timeout for prompt-related operations (listing prompts as well as rendering the contents of a prompt).
      * A value of zero seconds means no timeout.
-     * Defaults to 60 seconds.
      *
      * @return prompts timeout
      */
     @Option.Configured
-    @Option.Default("PT60S")
     Optional<Duration> promptsTimeout();
 
     /**
      * The timeout to apply when waiting for a ping response.
-     * Defaults to 10 seconds.
      *
      * @return ping timeout
      */
     @Option.Configured
-    @Option.Default("PT10S")
     Optional<Duration> pingTimeout();
 
     /**
      * The delay before attempting to reconnect after a failed connection.
-     * Defaults to 5 seconds.
      *
      * @return reconnect interval
      */
     @Option.Configured
-    @Option.Default("PT5S")
     Optional<Duration> reconnectInterval();
 
     /**
@@ -193,30 +179,26 @@ interface McpClientConfigBlueprint {
 
     /**
      * The error message to return when a tool execution times out.
-     * Defaults to {@code There was a timeout executing the tool}.
      *
      * @return time out error message
      */
     @Option.Configured
-    @Option.Default("There was a timeout executing the tool")
     Optional<String> toolExecutionTimeoutErrorMessage();
 
     /**
-     * Whether to log request traffic. Defaults to {@code false}.
+     * Whether to log request traffic.
      *
      * @return log request traffic
      */
     @Option.Configured
-    @Option.DefaultBoolean(false)
     Optional<Boolean> logRequests();
 
     /**
-     * Whether to log response traffic. Defaults to {@code false}.
+     * Whether to log response traffic.
      *
      * @return log response traffic
      */
     @Option.Configured
-    @Option.DefaultBoolean(false)
     Optional<Boolean> logResponses();
 
 }
