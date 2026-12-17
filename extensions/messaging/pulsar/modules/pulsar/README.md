@@ -142,6 +142,7 @@ individually. If a message fails mapping and the failure policy drops or dead-le
 only the successfully mapped messages in their original order. For example, dropping an oversized message between
 `a` and `b` leaves a handler batch containing `a` and `b`. The native receive policy determines the original batch
 membership independently of producer batching and outgoing Helidon batch boundaries.
+For partitioned topics, a single `MessageBatch` can contain messages from multiple partitions.
 
 | Incoming option | Default | Meaning |
 | --- | --- | --- |
