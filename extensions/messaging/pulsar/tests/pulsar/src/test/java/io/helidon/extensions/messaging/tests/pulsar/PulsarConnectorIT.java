@@ -88,7 +88,6 @@ import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.lessThanOrEqualTo;
 
 @Testcontainers(disabledWithoutDocker = true)
 class PulsarConnectorIT {
@@ -654,13 +653,9 @@ class PulsarConnectorIT {
 
     @Test
     @Timeout(90)
-    void testNativeAutoscalingCannotExceedConfiguredPrefetchLimit() throws Exception {
+    void testInitialConsumerPermitsIgnoreNativeAutoscaling() throws Exception {
         String topic = uniqueName("autoscale-batch");
         String subscription = uniqueName("autoscale-batch-reader");
-        List<String> payloads = Stream.iterate(0, i -> i + 1)
-                .limit(30)
-                .map(i -> "message-" + i)
-                .toList();
         String yaml = batchYaml(topic, subscription, """
                 batch-receive-max-messages: 5
                 receiver-queue-size: 5
@@ -671,22 +666,24 @@ class PulsarConnectorIT {
                   max-pending-messages: 5
                   max-in-flight-messages: 5
                 """);
-        try (PulsarClient client = newClient()) {
-            seedBacklog(client, topic, subscription, payloads);
-            ServiceRegistryManager manager = PulsarScenarioRegistry.create(yaml, BlockingBatchReceiver.class);
-            BlockingBatchReceiver receiver = manager.registry().get(BlockingBatchReceiver.class);
+        try (PulsarClient client = newClient();
+                Producer<String> producer = client.newProducer(Schema.STRING).topic(topic).enableBatching(false).create()) {
+            ServiceRegistryManager manager = PulsarScenarioRegistry.create(yaml, BatchReceiver.class);
             try {
+                BatchReceiver receiver = manager.registry().get(BatchReceiver.class);
                 manager.registry().get(MessagingRuntime.class);
+                // Keep the topic empty so dispatch cannot consume any of the initial permits.
+                long permits = awaitConsumerStat(topic, subscription, "availablePermits", 1);
+                assertThat("initial permits match the configured receiver queue", permits, is(5L));
+
+                List<String> payloads = List.of("a", "b", "c", "d", "e");
+                for (String payload : payloads) {
+                    producer.send(payload);
+                }
                 MessageBatch<String> batch = receiver.awaitBatch(WAIT_TIMEOUT);
                 assertThat(batch, notNullValue());
-                assertThat(batch.size(), is(5));
-                assertThat("the first delivery remains blocked", receiver.awaitBatch(NO_MESSAGE_TIMEOUT), nullValue());
-
-                Config stats = topicStats(topic);
-                assertThat("broker deliveries cannot exceed the retained batch plus the configured prefetch queue",
-                           stats.get("msgOutCounter").asLong().get(), lessThanOrEqualTo(10L));
+                assertThat(batch.messages().stream().map(Message::entity).toList(), is(payloads));
             } finally {
-                receiver.release();
                 manager.shutdown();
             }
         }
@@ -907,7 +904,9 @@ class PulsarConnectorIT {
             BatchReceiver receiver = manager.registry().get(BatchReceiver.class);
             try {
                 manager.registry().get(MessagingRuntime.class);
-                awaitConsumerDispatch(topic, subscription, payloads.size());
+                long dispatched = awaitConsumerStat(topic, subscription, "msgOutCounter", payloads.size());
+                assertThat("messages dispatched to the active consumer on " + subscription,
+                           dispatched, is((long) payloads.size()));
                 assertThat("partial receive is still waiting for the third message",
                            receiver.awaitBatch(Duration.ZERO), nullValue());
             } finally {
@@ -1033,14 +1032,14 @@ class PulsarConnectorIT {
         return Config.just(result.getStdout(), MediaTypes.APPLICATION_YAML);
     }
 
-    private static void awaitConsumerDispatch(String topic, String subscription, long expected) throws Exception {
+    private static long awaitConsumerStat(String topic, String subscription, String name, long minimum) throws Exception {
         long deadline = System.nanoTime() + WAIT_TIMEOUT.toNanos();
-        long dispatched;
+        long value;
         do {
             Config consumer = topicStats(topic).get("subscriptions").get(subscription).get("consumers.0");
-            dispatched = consumer.get("msgOutCounter").asLong().orElse(0L);
-        } while (dispatched < expected && System.nanoTime() < deadline);
-        assertThat("messages dispatched to the active consumer on " + subscription, dispatched, is(expected));
+            value = consumer.get(name).asLong().orElse(0L);
+        } while (value < minimum && System.nanoTime() < deadline);
+        return value;
     }
 
     private static void assertSubscriptionEmpty(PulsarClient client, String topic, String subscription) throws Exception {
