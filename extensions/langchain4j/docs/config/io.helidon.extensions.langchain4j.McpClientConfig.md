@@ -16,19 +16,15 @@ Configuration for LangChain4j MCP (Model Context Protocol) clients
 </tr>
 </thead>
 <tbody>
-<tr><td><code>auto-health-check</code></td><td><code>Boolean</code></td><td>Enable periodic health checks and reconnect on failure. Defaults to true.</td></tr>
-<tr><td><code>auto-health-check-interval</code></td><td><code>Duration</code></td><td>Interval between automatic health checks. Defaults to 30 seconds.</td></tr>
-<tr><td><code>protocol-detection-timeout</code></td><td><code>Duration</code></td><td>Timeout for protocol discovery. Defaults to the initialization timeout.</td></tr>
-<tr><td><code>cache-tool-list</code></td><td><code>Boolean</code></td><td>Cache the tool list. Defaults to true.</td></tr>
-<tr><td><code>cache-resource-list</code></td><td><code>Boolean</code></td><td>Cache resource and resource template lists. Defaults to true.</td></tr>
-<tr><td><code>cache-prompt-list</code></td><td><code>Boolean</code></td><td>Cache the prompt list. Defaults to true.</td></tr>
-<tr><td><code>subscribe-to-tool-list-changes</code></td><td><code>Boolean</code></td><td>Subscribe to tool-list changes using MCP 2026-07-28 or later. Defaults to true.</td></tr>
-<tr><td><code>subscribe-to-resource-list-changes</code></td><td><code>Boolean</code></td><td>Subscribe to resource-list changes using MCP 2026-07-28 or later. Defaults to true.</td></tr>
-<tr><td><code>subscribe-to-prompt-list-changes</code></td><td><code>Boolean</code></td><td>Subscribe to prompt-list changes using MCP 2026-07-28 or later. Defaults to true.</td></tr>
-<tr><td><code>multi-round-trip-max-retries</code></td><td><code>Integer</code></td><td>Maximum retries for modern protocol operations returning input_required. Defaults to 3.</td></tr>
-<tr><td><code>subsidiary-channel</code></td><td><code>Boolean</code></td><td>Open the legacy protocol HTTP GET/SSE channel for server-initiated messages. Defaults to false.</td></tr>
-<tr><td><code>custom-headers</code></td><td><code>Map&lt;String, String&gt;</code></td><td>Static HTTP headers for MCP transport requests. Defaults to an empty map.</td></tr>
-<tr><td><a href="io.helidon.extensions.langchain4j.McpRootConfig.md"><code>roots</code></a></td><td><code>List&lt;McpRootConfig&gt;</code></td><td>Roots exposed to the server using the legacy MCP protocol. Defaults to an empty list.</td></tr>
+<tr>
+<td>
+<code>auto-<wbr>health-<wbr>check</code>
+</td>
+<td>
+<code>Boolean</code>
+</td>
+<td>Enable periodic health checks and reconnect on failure. Defaults to true.</td>
+</tr>
 <tr>
 <td>
 <code>web-<wbr>client</code>

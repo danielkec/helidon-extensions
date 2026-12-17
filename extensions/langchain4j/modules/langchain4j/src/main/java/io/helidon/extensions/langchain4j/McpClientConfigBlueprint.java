@@ -18,13 +18,10 @@ package io.helidon.extensions.langchain4j;
 
 import java.net.URI;
 import java.time.Duration;
-import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 import io.helidon.builder.api.Option;
 import io.helidon.builder.api.Prototype;
-import io.helidon.common.Api;
 import io.helidon.common.tls.Tls;
 import io.helidon.webclient.api.WebClientConfig;
 
@@ -132,15 +129,6 @@ interface McpClientConfigBlueprint {
     Optional<Duration> initializationTimeout();
 
     /**
-     * Timeout for detecting the server protocol version. If not configured, LangChain4j
-     * uses the initialization timeout.
-     *
-     * @return protocol detection timeout
-     */
-    @Option.Configured
-    Optional<Duration> protocolDetectionTimeout();
-
-    /**
      * Sets the timeout for tool execution.
      * This value applies to each tool execution individually.
      * A value of zero seconds means no timeout.
@@ -202,113 +190,6 @@ interface McpClientConfigBlueprint {
     @Option.Configured
     @Option.DefaultBoolean(true)
     boolean autoHealthCheck();
-
-    /**
-     * Interval between automatic health checks. Defaults to 30 seconds.
-     *
-     * @return automatic health check interval
-     */
-    @Option.Configured
-    @Option.Default("PT30S")
-    Duration autoHealthCheckInterval();
-
-    /**
-     * Whether to cache the server's tool list. Defaults to {@code true}.
-     *
-     * @return tool list caching setting
-     */
-    @Option.Configured
-    @Option.DefaultBoolean(true)
-    boolean cacheToolList();
-
-    /**
-     * Whether to cache server resource and resource template lists. If not configured,
-     * caching is enabled.
-     *
-     * @return resource list caching setting
-     */
-    @Option.Configured
-    @Option.DefaultBoolean(true)
-    boolean cacheResourceList();
-
-    /**
-     * Whether to cache the server's prompt list. Defaults to {@code true}.
-     *
-     * @return prompt list caching setting
-     */
-    @Option.Configured
-    @Option.DefaultBoolean(true)
-    boolean cachePromptList();
-
-    /**
-     * Whether to subscribe to tool list changes for MCP protocol 2026-07-28 or later.
-     * Defaults to {@code true}.
-     *
-     * @return tool list change subscription setting
-     */
-    @Option.Configured
-    @Option.DefaultBoolean(true)
-    boolean subscribeToToolListChanges();
-
-    /**
-     * Whether to subscribe to resource list changes for MCP protocol 2026-07-28 or later.
-     * Defaults to {@code true}.
-     *
-     * @return resource list change subscription setting
-     */
-    @Option.Configured
-    @Option.DefaultBoolean(true)
-    boolean subscribeToResourceListChanges();
-
-    /**
-     * Whether to subscribe to prompt list changes for MCP protocol 2026-07-28 or later.
-     * Defaults to {@code true}.
-     *
-     * @return prompt list change subscription setting
-     */
-    @Option.Configured
-    @Option.DefaultBoolean(true)
-    boolean subscribeToPromptListChanges();
-
-    /**
-     * Maximum retries for multi-round-trip operations returning {@code input_required}
-     * in MCP protocol 2026-07-28 or later. Defaults to three.
-     *
-     * @return maximum multi-round-trip retries
-     */
-    @Option.Configured
-    @Option.DefaultInt(3)
-    int multiRoundTripMaxRetries();
-
-    /**
-     * Initial roots advertised to the MCP server for the legacy MCP protocol.
-     *
-     * @return configured roots, or an empty list if none are configured
-     */
-    @Api.Incubating
-    @Option.Configured
-    @Option.Singular
-    List<McpRootConfig> roots();
-
-    /**
-     * Static headers to include in MCP HTTP requests. Native WebClient services may
-     * modify these headers before the request is sent.
-     *
-     * @return configured headers, or an empty map if none are configured
-     */
-    @Option.Configured
-    @Option.Singular
-    Map<String, String> customHeaders();
-
-    /**
-     * Whether to enable the subsidiary server-sent events channel for the legacy MCP protocol.
-     * Defaults to {@code false}.
-     *
-     * @return subsidiary channel setting
-     */
-    @Option.Configured
-    @Option.DefaultBoolean(false)
-    boolean subsidiaryChannel();
 
     /**
      * The error message to return when a tool execution times out.

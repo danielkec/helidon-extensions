@@ -29,9 +29,7 @@ import io.helidon.service.registry.Service;
 import io.helidon.webclient.api.WebClient;
 import io.helidon.webclient.api.WebClientConfig;
 
-import dev.langchain4j.mcp.client.DefaultMcpClient;
 import dev.langchain4j.mcp.client.McpClient;
-import dev.langchain4j.mcp.client.McpRoot;
 import dev.langchain4j.mcp.client.transport.http.StreamableHttpMcpTransport;
 
 @Service.Singleton
@@ -116,8 +114,6 @@ class McpClientFactory implements Service.ServicesFactory<McpClient> {
 
         mcpClientConfig.logRequests().ifPresent(transport::logRequests);
         mcpClientConfig.logResponses().ifPresent(transport::logResponses);
-        transport.subsidiaryChannel(mcpClientConfig.subsidiaryChannel());
-        transport.customHeaders(mcpClientConfig.customHeaders());
         return transport.build();
     }
 
@@ -129,34 +125,8 @@ class McpClientFactory implements Service.ServicesFactory<McpClient> {
         StreamableHttpMcpTransport transport = null;
         try {
             transport = createTransport(mcpClientConfig, adapter);
-            DefaultMcpClient.Builder builder = new DefaultMcpClient.Builder().transport(transport);
-
-            mcpClientConfig.key().ifPresent(builder::key);
-            mcpClientConfig.clientVersion().ifPresent(builder::clientVersion);
-            mcpClientConfig.clientName().ifPresent(builder::clientName);
-            mcpClientConfig.protocolVersion().ifPresent(builder::protocolVersion);
-            mcpClientConfig.toolExecutionTimeoutErrorMessage().ifPresent(builder::toolExecutionTimeoutErrorMessage);
-            mcpClientConfig.initializationTimeout().ifPresent(builder::initializationTimeout);
-            mcpClientConfig.protocolDetectionTimeout().ifPresent(builder::protocolDetectionTimeout);
-            mcpClientConfig.toolExecutionTimeout().ifPresent(builder::toolExecutionTimeout);
-            mcpClientConfig.pingTimeout().ifPresent(builder::pingTimeout);
-            mcpClientConfig.promptsTimeout().ifPresent(builder::promptsTimeout);
-            mcpClientConfig.reconnectInterval().ifPresent(builder::reconnectInterval);
-            mcpClientConfig.resourcesTimeout().ifPresent(builder::resourcesTimeout);
-            builder.autoHealthCheck(mcpClientConfig.autoHealthCheck());
-            builder.autoHealthCheckInterval(mcpClientConfig.autoHealthCheckInterval());
-            builder.cacheToolList(mcpClientConfig.cacheToolList());
-            builder.cacheResourceList(mcpClientConfig.cacheResourceList());
-            builder.cachePromptList(mcpClientConfig.cachePromptList());
-            builder.subscribeToToolListChanges(mcpClientConfig.subscribeToToolListChanges());
-            builder.subscribeToResourceListChanges(mcpClientConfig.subscribeToResourceListChanges());
-            builder.subscribeToPromptListChanges(mcpClientConfig.subscribeToPromptListChanges());
-            builder.multiRoundTripMaxRetries(mcpClientConfig.multiRoundTripMaxRetries());
-            builder.roots(mcpClientConfig.roots().stream()
-                                  .map(McpClientFactory::createRoot)
-                                  .toList());
-
-            return new ManagedClient(builder.build(), adapter, webClient);
+            McpClient client = McpClientSupport.clientBuilder(mcpClientConfig).transport(transport).build();
+            return new ManagedClient(client, adapter, webClient);
         } catch (RuntimeException | Error failure) {
             if (transport != null) {
                 closeResource(transport);
@@ -165,15 +135,6 @@ class McpClientFactory implements Service.ServicesFactory<McpClient> {
             closeResource(webClient::closeResource);
             throw failure;
         }
-    }
-
-    private static McpRoot createRoot(McpRootConfig root) {
-        String uri = root.uri().toString();
-        String prefix = "file://";
-        if (!uri.regionMatches(true, 0, prefix, 0, prefix.length())) {
-            throw new IllegalArgumentException("MCP root URI must start with file://");
-        }
-        return new McpRoot(root.name().orElse(uri), prefix + uri.substring(prefix.length()));
     }
 
     private static void closeResource(AutoCloseable resource) {

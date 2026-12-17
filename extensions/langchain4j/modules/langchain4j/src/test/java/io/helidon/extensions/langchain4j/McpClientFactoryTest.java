@@ -17,17 +17,7 @@
 package io.helidon.extensions.langchain4j;
 
 import java.time.Duration;
-import java.util.List;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.logging.Handler;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
 import io.helidon.common.configurable.Resource;
@@ -42,15 +32,13 @@ import io.helidon.webserver.WebServer;
 import io.helidon.webserver.http.ServerRequest;
 import io.helidon.webserver.http.ServerResponse;
 
-import dev.langchain4j.mcp.client.DefaultMcpClient;
 import dev.langchain4j.mcp.client.McpClient;
+import dev.langchain4j.mcp.client.transport.http.StreamableHttpMcpTransport;
 import org.junit.jupiter.api.Test;
 
 import static io.helidon.common.media.type.MediaTypes.APPLICATION_YAML;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
-import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -61,11 +49,9 @@ class McpClientFactoryTest {
     void testDefaultTransportUsesNativeConfigurationAndContextService() {
         try (McpServer server = new McpServer(false)) {
             McpClientFactory factory = factory(server, """
-                    custom-headers:
-                      Authorization: Bearer static-identity
-                      X-Api-Key: static-key
                     web-client:
                       default-headers:
+                        Authorization: Bearer static-identity
                         X-Client: native-client
                       services:
                         context:
@@ -83,7 +69,6 @@ class McpClientFactoryTest {
                 assertThat(server.initializeAuthorization.get(), is("Bearer test-caller"));
                 assertThat(server.authorization.get(), is("Bearer test-caller"));
                 assertThat(server.clientHeader.get(), is("native-client"));
-                assertThat(server.customHeader.get(), is("static-key"));
             } finally {
                 factory.close();
             }
@@ -94,9 +79,9 @@ class McpClientFactoryTest {
     void testStaticAuthorizationUsedWhenNoContextIsBound() {
         try (McpServer server = new McpServer(false)) {
             McpClientFactory factory = factory(server, """
-                    custom-headers:
-                      Authorization: Bearer static-identity
                     web-client:
+                      default-headers:
+                        Authorization: Bearer static-identity
                       services:
                         context:
                           records:
@@ -114,187 +99,20 @@ class McpClientFactoryTest {
     }
 
     @Test
-    void testDisabledAutomaticHealthCheck() {
-        try (McpServer server = new McpServer(false)) {
-            McpClientFactory factory = factory(server, """
-                    auto-health-check: false
-                    auto-health-check-interval: PT0S
-                    """);
-            try {
-                // Scheduling a periodic task with a zero period would fail during initialization.
-                assertThat(factory.services().getFirst().get().listTools(), empty());
-            } finally {
-                factory.close();
-            }
-        }
-    }
-
-    @Test
-    void testAutomaticHealthCheckInterval() throws Exception {
-        try (McpServer server = new McpServer(false)) {
-            McpClientFactory factory = factory(server, """
-                    auto-health-check: true
-                    auto-health-check-interval: PT0.1S
-                    """);
-            try {
-                factory.services();
-                assertThat(server.healthCheck.await(5, TimeUnit.SECONDS), is(true));
-            } finally {
-                factory.close();
-            }
-        }
-    }
-
-    @Test
-    void testSubsidiaryChannelOption() throws Exception {
-        try (McpServer server = new McpServer(false)) {
-            McpClientFactory factory = factory(server, """
-                    protocol-version: "2025-11-25"
-                    subsidiary-channel: true
-                    auto-health-check: false
-                    """);
-            try {
-                assertThat(factory.services().getFirst().get().listTools(), empty());
-                assertThat(server.subsidiaryRequest.await(5, TimeUnit.SECONDS), is(true));
-            } finally {
-                factory.close();
-            }
-        }
-        try (McpServer server = new McpServer(false)) {
-            McpClientFactory factory = factory(server, """
-                    protocol-version: "2025-11-25"
-                    subsidiary-channel: false
-                    auto-health-check: false
-                    """);
-            try {
-                assertThat(factory.services().getFirst().get().listTools(), empty());
-                assertThat(server.subsidiaryRequest.await(500, TimeUnit.MILLISECONDS), is(false));
-            } finally {
-                factory.close();
-            }
-        }
-    }
-
-    @Test
-    void testDisabledToolListCache() {
-        try (McpServer server = new McpServer(false)) {
-            McpClientFactory factory = factory(server, "cache-tool-list: false\n");
-            try {
-                McpClient client = factory.services().getFirst().get();
-                int before = server.toolLists.get();
-                assertThat(client.listTools(), empty());
-                assertThat(client.listTools(), empty());
-                assertThat(server.toolLists.get() - before, is(2));
-            } finally {
-                factory.close();
-            }
-        }
-    }
-
-    @Test
-    void testConfiguredRootsAreReturnedToServer() throws Exception {
-        try (McpServer server = new McpServer(false)) {
-            server.requestRoots.set(true);
-            McpClientFactory factory = factory(server, """
-                    protocol-version: "2025-11-25"
-                    roots:
-                      - uri: FILE:///tmp/project
-                        name: project
-                      - uri: file:///tmp/shared
-                    """);
-            try {
-                assertThat(factory.services().getFirst().get().listTools(), empty());
-                assertThat(server.rootsReturned.await(5, TimeUnit.SECONDS), is(true));
-                String result = server.rootsResponse.get();
-                assertThat(result, containsString("\"uri\":\"file:///tmp/project\""));
-                assertThat(result, containsString("\"name\":\"project\""));
-                assertThat(result, containsString("\"uri\":\"file:///tmp/shared\""));
-                assertThat(result, containsString("\"name\":\"file:///tmp/shared\""));
-            } finally {
-                factory.close();
-            }
-        }
-    }
-
-    @Test
-    void testInvalidRootUrisAreRejected() {
-        try (McpServer server = new McpServer(false)) {
-            for (String uri : List.of("file:/workspace/project", "https://example.org/project", "workspace/project")) {
-                McpClientFactory factory = factory(server, """
-                        roots:
-                          - uri: %s
-                        """.formatted(uri));
-                try {
-                    var failure = assertThrows(IllegalArgumentException.class, factory::services, uri);
-                    assertThat(failure.getMessage(), containsString("file://"));
-                } finally {
-                    factory.close();
-                }
-            }
-        }
-    }
-
-    @Test
-    void testProtocolDetectionTimeoutFallsBackWhileDiscoveryIsBlocked() throws Exception {
+    void testDisabledAutomaticHealthCheck() throws Exception {
         try (McpServer server = new McpServer(false);
-             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            server.blockDiscovery.set(true);
-            var config = Config.just("""
-                    langchain4j:
-                      mcp-clients:
-                        tools:
-                          uri: %s
-                          initialization-timeout: PT10S
-                          protocol-detection-timeout: PT0.1S
-                          auto-health-check: false
-                    """.formatted(server.uri()), APPLICATION_YAML);
-            var factory = new McpClientFactory(config);
-            try {
-                var result = executor.submit(factory::services);
-                assertThat(server.discoveryStarted.await(5, TimeUnit.SECONDS), is(true));
-                var client = result.get(5, TimeUnit.SECONDS).getFirst().get();
+             var transport = StreamableHttpMcpTransport.builder().url(server.uri()).build()) {
+            var config = McpClientFactory.configure(configuration(server, "auto-health-check: false"))
+                    .findFirst()
+                    .orElseThrow();
+            // A zero period makes accidental scheduling fail immediately.
+            try (var client = McpClientSupport.clientBuilder(config)
+                    .transport(transport)
+                    .autoHealthCheckInterval(Duration.ZERO)
+                    .build()) {
                 assertThat(client.listTools(), empty());
-                assertThat("negotiated legacy session", server.toolsSessionId.get(), is("test-session"));
-                assertThat(server.releaseDiscovery.getCount(), is(1L));
-            } finally {
-                server.releaseDiscovery.countDown();
-                factory.close();
             }
         }
-    }
-
-    @Test
-    void testDiscoveryInheritsEachClientsInitializationTimeout() throws Exception {
-        for (Duration timeout : List.of(Duration.ofMillis(750), Duration.ofMillis(1250))) {
-            try (var server = new McpServer(false);
-                 var executor = Executors.newVirtualThreadPerTaskExecutor();
-                 var diagnostic = new DiscoveryTimeoutDiagnostic(timeout)) {
-                server.blockDiscovery.set(true);
-                var factory = discoveryClient(server, timeout.toString());
-                long start = System.nanoTime();
-                var result = executor.submit(factory::services);
-                try {
-                    long expired = diagnostic.reported.get(5, TimeUnit.SECONDS);
-                    assertThat("discovery respected the budget", expired - start,
-                               greaterThanOrEqualTo(timeout.toNanos()));
-                } finally {
-                    result.cancel(true);
-                    server.releaseDiscovery.countDown();
-                    factory.close();
-                }
-            }
-        }
-    }
-
-    private static McpClientFactory discoveryClient(McpServer server, String timeout) {
-        return new McpClientFactory(Config.just("""
-                langchain4j:
-                  mcp-clients:
-                    tools:
-                      uri: %s
-                      initialization-timeout: %s
-                      auto-health-check: false
-                """.formatted(server.uri(), timeout), APPLICATION_YAML));
     }
 
     @Test
@@ -424,33 +242,6 @@ class McpClientFactoryTest {
         return Config.just(config, APPLICATION_YAML);
     }
 
-    private static final class DiscoveryTimeoutDiagnostic extends Handler implements AutoCloseable {
-        private final CompletableFuture<Long> reported = new CompletableFuture<>();
-        private final Logger logger = Logger.getLogger(DefaultMcpClient.class.getName());
-        private final String expected;
-
-        private DiscoveryTimeoutDiagnostic(Duration timeout) {
-            expected = "protocol detection request within " + timeout + ",";
-            logger.addHandler(this);
-        }
-
-        @Override
-        public void publish(LogRecord record) {
-            if (record.getMessage().contains(expected)) {
-                reported.complete(System.nanoTime());
-            }
-        }
-
-        @Override
-        public void flush() {
-        }
-
-        @Override
-        public void close() {
-            logger.removeHandler(this);
-        }
-    }
-
     private static final class McpServer implements AutoCloseable {
         private static final Pattern ID = Pattern.compile("\"id\"\\s*:\\s*(\\d+)");
 
@@ -459,28 +250,13 @@ class McpClientFactoryTest {
         private final AtomicReference<String> authorization = new AtomicReference<>();
         private final AtomicReference<String> initializeAuthorization = new AtomicReference<>();
         private final AtomicReference<String> clientHeader = new AtomicReference<>();
-        private final AtomicReference<String> customHeader = new AtomicReference<>();
-        private final CountDownLatch healthCheck = new CountDownLatch(1);
-        private final AtomicInteger toolLists = new AtomicInteger();
-        private final AtomicReference<String> toolsSessionId = new AtomicReference<>();
-        private final AtomicBoolean requestRoots = new AtomicBoolean();
-        private final CountDownLatch rootsReturned = new CountDownLatch(1);
-        private final AtomicReference<String> rootsResponse = new AtomicReference<>();
-        private final AtomicBoolean blockDiscovery = new AtomicBoolean();
-        private final CountDownLatch discoveryStarted = new CountDownLatch(1);
-        private final CountDownLatch releaseDiscovery = new CountDownLatch(1);
-        private final CountDownLatch subsidiaryRequest = new CountDownLatch(1);
 
         private McpServer(boolean tls) {
             scheme = tls ? "https" : "http";
             var builder = WebServer.builder()
                     .host("localhost")
                     .port(0)
-                    .routing(routing -> routing.post("/mcp", this::handle)
-                            .get("/mcp", (_, response) -> {
-                                subsidiaryRequest.countDown();
-                                response.status(405).send();
-                            }));
+                    .routing(routing -> routing.post("/mcp", this::handle));
             if (tls) {
                 builder.tls(config -> config
                         .privateKey(key -> key.keystore(store -> store
@@ -506,51 +282,18 @@ class McpClientFactoryTest {
 
         private void handle(ServerRequest request, ServerResponse response) {
             String body = request.content().as(String.class);
-            if (body.contains("\"id\":900") && body.contains("\"result\"")) {
-                rootsResponse.set(body);
-                rootsReturned.countDown();
-                response.status(202).send();
-                return;
-            }
             var matcher = ID.matcher(body);
             if (!matcher.find()) {
                 response.status(202).send();
                 return;
             }
             if (body.contains("\"server/discover\"")) {
-                if (blockDiscovery.get()) {
-                    discoveryStarted.countDown();
-                    try {
-                        if (!releaseDiscovery.await(15, TimeUnit.SECONDS)) {
-                            response.status(503).send();
-                            return;
-                        }
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                }
                 response.header(HeaderNames.CONTENT_TYPE, "application/json")
                         .send("{\"jsonrpc\":\"2.0\",\"id\":" + matcher.group(1)
                                       + ",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}");
                 return;
             }
             String result;
-            if (body.contains("\"ping\"")) {
-                healthCheck.countDown();
-            }
-            if (body.contains("\"tools/list\"")) {
-                toolsSessionId.set(request.headers().first(HeaderNames.create("Mcp-Session-Id")).orElse(""));
-                toolLists.incrementAndGet();
-                if (requestRoots.getAndSet(false)) {
-                    response.header(HeaderNames.CONTENT_TYPE, "text/event-stream")
-                            .header(HeaderNames.create("Mcp-Session-Id"), "test-session")
-                            .send("data: {\"jsonrpc\":\"2.0\",\"id\":900,\"method\":\"roots/list\"}\n\n"
-                                          + "data: {\"jsonrpc\":\"2.0\",\"id\":" + matcher.group(1)
-                                          + ",\"result\":{\"tools\":[]}}\n\n");
-                    return;
-                }
-            }
             if (body.contains("\"initialize\"")) {
                 initializeAuthorization.set(request.headers().first(HeaderNames.AUTHORIZATION).orElse(""));
                 result = """
@@ -560,7 +303,6 @@ class McpClientFactoryTest {
             } else {
                 authorization.set(request.headers().first(HeaderNames.AUTHORIZATION).orElse(""));
                 clientHeader.set(request.headers().first(HeaderNames.create("X-Client")).orElse(""));
-                customHeader.set(request.headers().first(HeaderNames.create("X-Api-Key")).orElse(""));
                 result = "{\"tools\":[]}";
             }
             response.header(HeaderNames.CONTENT_TYPE, "application/json")
