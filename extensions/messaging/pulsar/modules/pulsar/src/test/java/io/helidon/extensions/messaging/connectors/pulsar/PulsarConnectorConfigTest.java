@@ -255,6 +255,23 @@ class PulsarConnectorConfigTest {
     }
 
     @Test
+    void configuresNativeBatchPolicyForSparseDelivery() throws PulsarClientException {
+        PulsarIncomingConfig incoming = PulsarIncomingConfig.create(channelConfig(Map.of(
+                "connector", "pulsar",
+                "topic", TOPIC,
+                "schema", "STRING",
+                "subscription-name", "timeout-batch-reader",
+                "subscription-initial-position", "EARLIEST",
+                "batch-receive-max-messages", "10",
+                "receive-timeout", "PT1S")));
+
+        BatchReceivePolicy policy = configuredConsumer(commonBuilder().buildPrototype(), incoming, 1024).policy();
+        assertThat(policy.getMaxNumMessages(), is(10));
+        assertThat(policy.getMaxNumBytes(), is(10 * 1024 * 1024));
+        assertThat(policy.getTimeoutMs(), is(1000L));
+    }
+
+    @Test
     void validatesBatchBoundsFromBuildersAndConfiguration() {
         for (int value : List.of(0, -1)) {
             Size size = Size.create(value);

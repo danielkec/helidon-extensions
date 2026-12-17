@@ -811,7 +811,7 @@ class PulsarConnectorIT {
                 MessageBatch<String> batch = receiver.awaitBatch(WAIT_TIMEOUT);
                 assertThat(batch, notNullValue());
                 assertThat(batch.messages().stream().map(Message::entity).toList(), is(List.of("sparse")));
-                assertThat("sparse delivery waited for the collection timeout",
+                assertThat("time from handler release to sparse delivery is at least one collection window",
                            Duration.ofNanos(receiver.receivedNanos() - released), greaterThanOrEqualTo(receiveTimeout));
                 assertThat(receiver.awaitBatch(NO_MESSAGE_TIMEOUT), nullValue());
 
