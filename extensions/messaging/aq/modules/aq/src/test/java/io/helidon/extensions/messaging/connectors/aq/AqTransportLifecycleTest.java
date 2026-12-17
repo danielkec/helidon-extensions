@@ -20,7 +20,10 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -603,7 +606,8 @@ class AqTransportLifecycleTest {
                 .destination("ORDERS")
                 .closeTimeout(Duration.ofMinutes(1))
                 .buildPrototype(), AqOutgoingConfig.builder().connector("aq").channelName("orders").build());
-        try (var manager = new AqResourceManager(config, resolver(), false)) {
+        try (var manager = new AqResourceManager(config, resolver(), false);
+             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var laterClose = new FutureTask<Void>(manager::close, null);
             try {
                 manager.open();
@@ -613,7 +617,7 @@ class AqTransportLifecycleTest {
                 assertThat(failure.getMessage(), containsString("Timed out closing"));
                 assertThat(failure.getCause(), instanceOf(TimeoutException.class));
                 closing.await();
-                awaitBlockedClose(Thread.ofVirtual().start(laterClose), "later close must wait for provider cleanup");
+                startClose(executor, laterClose, "later close must wait for provider cleanup");
             } finally {
                 release.countDown();
             }
@@ -627,11 +631,12 @@ class AqTransportLifecycleTest {
         Client client = client(true);
         TextMessage nativeMessage = message();
         when(client.session().createTextMessage("accepted")).thenReturn(nativeMessage);
-        try (var channel = outgoingChannel(client, true, Duration.ofMinutes(1))) {
+        try (var channel = outgoingChannel(client, true, Duration.ofMinutes(1));
+             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             channel.start();
             var close = new FutureTask<Void>(channel::close, null);
             doAnswer(_ -> {
-                awaitBlockedClose(Thread.ofVirtual().start(close), "close must wait for the active send");
+                startClose(executor, close, "close must wait for the active send");
                 verify(client.session(), never()).commit();
                 verify(client.connection(), never()).close();
                 return null;
@@ -739,7 +744,13 @@ class AqTransportLifecycleTest {
         return new AqOutgoingChannel(config, resolver());
     }
 
-    private static void awaitBlockedClose(Thread closer, String reason) throws InterruptedException {
+    private static void startClose(Executor executor, FutureTask<Void> close, String reason) throws Exception {
+        var started = new CompletableFuture<Thread>();
+        executor.execute(() -> {
+            started.complete(Thread.currentThread());
+            close.run();
+        });
+        Thread closer = started.get();
         Thread.State state;
         while ((state = closer.getState()) != Thread.State.TIMED_WAITING && state != Thread.State.TERMINATED) {
             TimeUnit.MILLISECONDS.sleep(1);
