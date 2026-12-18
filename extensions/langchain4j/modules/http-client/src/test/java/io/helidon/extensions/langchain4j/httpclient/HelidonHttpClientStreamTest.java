@@ -294,38 +294,26 @@ class HelidonHttpClientStreamTest {
 
     @Test
     void invalid_demand_fails_stream_without_a_second_signal() throws Exception {
-        AtomicInteger requests = new AtomicInteger();
-        startServer(exchange -> {
-            requests.incrementAndGet();
-            respond(exchange, 200, "data: unexpected\n\n");
-        });
-        startClient();
         RecordingSubscriber subscriber = new RecordingSubscriber(true);
 
-        client.stream(request("/invalid-demand"), new DefaultServerSentEventParser()).subscribe(subscriber);
+        subscribeWithoutDispatch(subscriber, false);
 
-        Object signal = subscriber.next();
-        assertThat(signal instanceof IllegalArgumentException, is(true));
-        assertThat(subscriber.events.poll(150, TimeUnit.MILLISECONDS), is((Object) null));
+        Object signal = subscriber.events.poll();
+        assertThat(signal, instanceOf(IllegalArgumentException.class));
+        assertThat(subscriber.events.isEmpty(), is(true));
         assertThat(subscriber.failure.get(), is(signal));
-        assertThat(requests.get(), is(0));
     }
 
     @Test
     void invalidDemandFromAnotherThreadWaitsToSignalUntilOnSubscribeReturns() throws Exception {
-        AtomicInteger requests = new AtomicInteger();
-        startServer(exchange -> {
-            requests.incrementAndGet();
-            respond(exchange, 200, "unexpected");
-        });
-        startClient();
         List<Object> callbacks = new CopyOnWriteArrayList<>();
-        CountDownLatch errorReceived = new CountDownLatch(1);
-        client.stream(request("/invalid-demand"), new DefaultServerSentEventParser()).subscribe(new Flow.Subscriber<>() {
+        subscribeWithoutDispatch(new Flow.Subscriber<>() {
             @Override
             public void onSubscribe(Flow.Subscription subscription) {
                 callbacks.add("subscribe");
-                Thread requester = Thread.startVirtualThread(() -> subscription.request(0));
+                Thread requester = Thread.ofVirtual()
+                        .inheritInheritableThreadLocals(false)
+                        .start(() -> subscription.request(0));
                 try {
                     assertThat("invalid request returned during onSubscribe",
                                requester.join(Duration.ofSeconds(5)), is(true));
@@ -344,36 +332,24 @@ class HelidonHttpClientStreamTest {
             @Override
             public void onError(Throwable error) {
                 callbacks.add(error.getClass());
-                errorReceived.countDown();
             }
 
             @Override
             public void onComplete() {
                 callbacks.add("complete");
             }
-        });
+        }, false);
 
-        assertThat(errorReceived.await(5, TimeUnit.SECONDS), is(true));
         assertThat(callbacks, is(List.of("subscribe", "subscribed", IllegalArgumentException.class)));
-        assertThat(requests.get(), is(0));
     }
 
     @Test
     void closing_before_subscription_does_not_start_a_cold_http_request() throws Exception {
-        AtomicInteger requests = new AtomicInteger();
-        startServer(exchange -> {
-            requests.incrementAndGet();
-            respond(exchange, 200, "unexpected");
-        });
-        startClient();
-        Flow.Publisher<HttpStreamingEvent> publisher = client.stream(request("/cold"), new DefaultServerSentEventParser());
-        client.close();
         RecordingSubscriber subscriber = new RecordingSubscriber();
 
-        publisher.subscribe(subscriber);
+        subscribeWithoutDispatch(subscriber, true);
 
-        assertThat(subscriber.next() instanceof IllegalStateException, is(true));
-        assertThat(requests.get(), is(0));
+        assertThat(subscriber.events.poll(), instanceOf(IllegalStateException.class));
     }
 
     @Test
@@ -806,6 +782,50 @@ class HelidonHttpClientStreamTest {
                 // Cancellation from the error-head callback may already have closed this connection.
             }
         });
+    }
+
+    private void subscribeWithoutDispatch(Flow.Subscriber<HttpStreamingEvent> subscriber, boolean closeBeforeSubscribe)
+            throws Exception {
+        var requests = new AtomicInteger();
+        webClient = WebClient.create(builder -> builder
+                .servicesDiscoverServices(false)
+                .addService((_, _) -> {
+                    workerThread.set(Thread.currentThread());
+                    requests.incrementAndGet();
+                    throw new IllegalStateException("Stopped at WebClient dispatch");
+                }));
+        client = HelidonHttpClient.builder().webClient(webClient).build();
+        var request = HttpRequest.builder().method(HttpMethod.GET).url("http://localhost/stream").build();
+
+        // The adapter creates its virtual thread with default inheritance. childValue runs on the
+        // subscribing thread during construction, even if the worker has not been scheduled yet.
+        var workers = new AtomicInteger();
+        var probe = new InheritableThreadLocal<AtomicInteger>() {
+            @Override
+            protected AtomicInteger childValue(AtomicInteger counter) {
+                counter.incrementAndGet();
+                return counter;
+            }
+        };
+        probe.set(workers);
+        try {
+            // Verify that the probe actually observes a normal subscription before trusting a zero count.
+            var control = new RecordingSubscriber(1, false);
+            client.stream(request, new DefaultServerSentEventParser()).subscribe(control);
+            assertThat(control.next(), instanceOf(Throwable.class));
+            assertThat(requests.getAndSet(0), is(1));
+            assertThat(workerThread.get().join(Duration.ofSeconds(5)), is(true));
+            assertThat("worker probe observed the control", workers.getAndSet(0) > 0, is(true));
+            var publisher = client.stream(request, new DefaultServerSentEventParser());
+            if (closeBeforeSubscribe) {
+                client.close();
+            }
+            publisher.subscribe(subscriber);
+        } finally {
+            probe.remove();
+        }
+        assertThat("stream workers created", workers.get(), is(0));
+        assertThat("WebClient requests", requests.get(), is(0));
     }
 
     private void startClient() {
