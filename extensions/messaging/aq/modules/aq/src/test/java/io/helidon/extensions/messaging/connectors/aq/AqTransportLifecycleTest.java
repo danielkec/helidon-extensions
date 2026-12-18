@@ -535,6 +535,57 @@ class AqTransportLifecycleTest {
     }
 
     @Test
+    void testForceCloseInterruptCannotOutliveTheSend() throws Exception {
+        Client client = client(false);
+        TextMessage message = message();
+        when(client.session().createTextMessage("accepted")).thenReturn(message);
+        var sending = new CountDownLatch(1);
+        var interruptStarted = new CountDownLatch(1);
+        var leavingProvider = new CountDownLatch(1);
+        var deliverInterrupt = new CountDownLatch(1);
+        doAnswer(_ -> {
+            sending.countDown();
+            interruptStarted.await();
+            leavingProvider.countDown();
+            return null;
+        }).when(client.producer()).send(message, 2, 4, 0);
+
+        try (var channel = outgoingChannel(client, false);
+             var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            channel.start();
+            var send = new FutureTask<>(() -> {
+                channel.sendBatch(MessageBatch.create(Message.create("accepted")));
+                return Thread.interrupted();
+            });
+            Thread sender = new Thread(send) {
+                @Override
+                public void interrupt() {
+                    interruptStarted.countDown();
+                    awaitIgnoringInterruption(deliverInterrupt);
+                    super.interrupt();
+                }
+            };
+            sender.start();
+            try {
+                sending.await();
+                var force = executor.submit(channel::forceClose);
+                leavingProvider.await();
+                // Let the sender try to return while forceClose is still delivering its interrupt.
+                while (sender.getState() != Thread.State.WAITING && !send.isDone()) {
+                    TimeUnit.MILLISECONDS.sleep(1);
+                }
+                deliverInterrupt.countDown();
+                force.get();
+                assertThat("interrupt delivered before sendBatch returned", send.get(), is(true));
+            } finally {
+                interruptStarted.countDown();
+                deliverInterrupt.countDown();
+                sender.join();
+            }
+        }
+    }
+
+    @Test
     void testGracefulOutgoingCloseLetsAcceptedBatchCommit() throws Exception {
         Client client = client(true);
         TextMessage nativeMessage = message();

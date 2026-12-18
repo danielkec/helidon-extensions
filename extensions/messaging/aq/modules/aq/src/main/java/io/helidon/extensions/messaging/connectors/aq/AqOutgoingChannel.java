@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
 import javax.jms.JMSException;
@@ -52,8 +51,10 @@ final class AqOutgoingChannel implements OutgoingChannel {
     private final AtomicBoolean started = new AtomicBoolean();
     private final AtomicBoolean closing = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
-    private final AtomicReference<Thread> sender = new AtomicReference<>();
     private final ReentrantLock sendLock = new ReentrantLock();
+    // Force-close must be able to interrupt a blocked send without acquiring sendLock.
+    private final ReentrantLock senderLock = new ReentrantLock();
+    private Thread sender;
 
     AqOutgoingChannel(AqRuntimeConfig config, AqResourceResolver resolver) {
         this.config = Objects.requireNonNull(config);
@@ -99,7 +100,7 @@ final class AqOutgoingChannel implements OutgoingChannel {
                 if (!resources.current(generation)) {
                     continue;
                 }
-                sender.set(Thread.currentThread());
+                setSender(Thread.currentThread());
                 if (config.transacted()) {
                     sendTransacted(generation, batch);
                 } else {
@@ -111,7 +112,7 @@ final class AqOutgoingChannel implements OutgoingChannel {
                 forceClose();
                 throw failure;
             } finally {
-                sender.set(null);
+                setSender(null);
                 sendLock.unlock();
             }
         }
@@ -122,9 +123,13 @@ final class AqOutgoingChannel implements OutgoingChannel {
         closing.set(true);
         closed.set(true);
         resources.forceClose();
-        Thread currentSender = sender.get();
-        if (currentSender != null && currentSender != Thread.currentThread()) {
-            currentSender.interrupt();
+        senderLock.lock();
+        try {
+            if (sender != null && sender != Thread.currentThread()) {
+                sender.interrupt();
+            }
+        } finally {
+            senderLock.unlock();
         }
     }
 
@@ -327,6 +332,15 @@ final class AqOutgoingChannel implements OutgoingChannel {
                 outcomes.add(BatchItemOutcome.notAttempted(i));
             }
             throw new BatchDeliveryException("AQ connection is unavailable", failure, batch, outcomes);
+        }
+    }
+
+    private void setSender(Thread thread) {
+        senderLock.lock();
+        try {
+            sender = thread;
+        } finally {
+            senderLock.unlock();
         }
     }
 
