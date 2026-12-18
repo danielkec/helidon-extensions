@@ -467,10 +467,9 @@ are individually visible. If Oracle AQ rejects a message type before enqueue (JM
 reports `FAILED` for that item and `NOT_ATTEMPTED` for later items in the batch. The channel can accept
 the next send.
 
-These outcomes describe delivery to AQ. A batch does not share a transaction across outputs.
-If another output on the same Messaging channel already processed the batch, Helidon Messaging reports
-`INDETERMINATE` to the caller for the rejected and unattempted items. Retrying those items can duplicate
-delivery to the earlier output.
+These outcomes describe delivery to AQ. When a channel has multiple outputs, Helidon Messaging reports
+`INDETERMINATE` for partially delivered items. Retrying them can duplicate delivery to any output that
+already accepted them.
 
 Shutdown drains active processing before releasing channel resources. Each call to `close()` has one
 `close-timeout` budget. On outgoing channels, time spent waiting for an accepted send to finish reduces
