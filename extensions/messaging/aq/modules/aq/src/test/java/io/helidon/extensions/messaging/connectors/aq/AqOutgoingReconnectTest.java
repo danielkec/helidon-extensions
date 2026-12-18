@@ -17,6 +17,7 @@
 package io.helidon.extensions.messaging.connectors.aq;
 
 import java.sql.Blob;
+import java.sql.SQLException;
 import java.sql.SQLRecoverableException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -54,6 +55,7 @@ import io.helidon.service.registry.ServiceRegistry;
 import oracle.jdbc.OracleData;
 import oracle.jms.AQjmsAdtMessage;
 import oracle.jms.AQjmsAgent;
+import oracle.jms.AQjmsException;
 import oracle.jms.AQjmsProducer;
 import oracle.jms.AQjmsSession;
 import org.junit.jupiter.api.Test;
@@ -81,6 +83,45 @@ import static org.mockito.Mockito.when;
 
 @Timeout(10)
 class AqOutgoingReconnectTest {
+    @Test
+    void rejectedMessageTypeLeavesIndividualSenderUsable() throws Exception {
+        Client original = client(false);
+        ConnectionFactory factory = factory(original, client(false));
+        AQjmsException rejected = mock(AQjmsException.class);
+        when(rejected.getErrorNumber()).thenReturn(108);
+        failSecondSend(original, rejected);
+        try (var channel = channel(config(factory, false).buildPrototype())) {
+            channel.start();
+            var failure = assertThrows(BatchDeliveryException.class,
+                                       () -> channel.sendBatch(batch("first", "second", "third")));
+
+            assertThat(failure.getCause(), sameInstance(rejected));
+            assertThat(failure.outcome(0).status(), is(BatchItemStatus.SUCCEEDED));
+            assertThat(failure.outcome(1).status(), is(BatchItemStatus.FAILED));
+            assertThat(failure.outcome(2).status(), is(BatchItemStatus.NOT_ATTEMPTED));
+            channel.sendBatch(batch("next"));
+
+            verify(original.session(), never()).createTextMessage("third");
+            verify(original.session()).createTextMessage("next");
+            verify(factory).createConnection();
+        }
+    }
+
+    @Test
+    void databaseErrorWithTheSameNumberDoesNotConfirmRejection() throws Exception {
+        Client original = client(false);
+        AQjmsException failure = mock(AQjmsException.class);
+        when(failure.getErrorNumber()).thenReturn(108);
+        when(failure.getCause()).thenReturn(new SQLException("database error", "HY000", 108));
+        failSecondSend(original, failure);
+        try (var channel = channel(config(factory(original, client(false)), false).buildPrototype())) {
+            channel.start();
+            var result = assertThrows(BatchDeliveryException.class, () -> channel.sendBatch(batch("second")));
+            assertThat(result.outcome(0).status(), is(BatchItemStatus.INDETERMINATE));
+            assertThrows(MessagingException.class, () -> channel.sendBatch(batch("next")));
+        }
+    }
+
     @Test
     void transactedBatchKeepsRecipientsWithTheirMessages() throws Exception {
         Client client = client(true);

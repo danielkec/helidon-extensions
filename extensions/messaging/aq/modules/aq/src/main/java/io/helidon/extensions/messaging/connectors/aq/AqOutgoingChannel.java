@@ -37,6 +37,7 @@ import io.helidon.messaging.MessagingException;
 import io.helidon.messaging.spi.OutgoingChannel;
 
 import oracle.jms.AQjmsAgent;
+import oracle.jms.AQjmsException;
 import oracle.jms.AQjmsProducer;
 
 /**
@@ -169,6 +170,14 @@ final class AqOutgoingChannel implements OutgoingChannel {
         }
     }
 
+    private static boolean rejectedMessageType(Throwable failure) {
+        // JMS-108 rejects the message before enqueue. Wrapped database errors can share the same number.
+        return failure instanceof AQjmsException aq
+                && aq.getErrorNumber() == 108
+                && aq.getCause() == null
+                && aq.getLinkedException() == null;
+    }
+
     private void sendIndividual(AqResources generation, MessageBatch<?> batch) {
         List<BatchItemOutcome> outcomes = new ArrayList<>(batch.size());
         for (int i = 0; i < batch.size(); i++) {
@@ -186,7 +195,8 @@ final class AqOutgoingChannel implements OutgoingChannel {
                 send(generation, nativeMessage, recipients);
                 outcomes.add(BatchItemOutcome.succeeded(i));
             } catch (JMSException | RuntimeException failure) {
-                outcomes.add(sendInvoked
+                boolean indeterminate = sendInvoked && !rejectedMessageType(failure);
+                outcomes.add(indeterminate
                                      ? BatchItemOutcome.indeterminate(i, failure)
                                      : BatchItemOutcome.failed(i, failure));
                 for (int remaining = i + 1; remaining < batch.size(); remaining++) {
@@ -195,7 +205,7 @@ final class AqOutgoingChannel implements OutgoingChannel {
                 if ((sendInvoked || failure instanceof AqMappingException) && AqReconnectSupport.recoverable(failure)) {
                     connectionFailure = failure;
                 } else {
-                    terminalFailure = sendInvoked;
+                    terminalFailure = indeterminate;
                 }
                 throw new BatchDeliveryException("AQ send failed", failure, batch, outcomes);
             } finally {

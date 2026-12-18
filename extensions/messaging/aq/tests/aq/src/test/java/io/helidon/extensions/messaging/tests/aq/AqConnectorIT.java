@@ -86,6 +86,7 @@ import io.helidon.service.registry.ServiceRegistryManager;
 
 import oracle.jdbc.OracleData;
 import oracle.jdbc.OracleDataFactory;
+import oracle.jms.AQjmsException;
 import oracle.jms.AQjmsFactory;
 import oracle.jms.AQjmsSession;
 import org.junit.jupiter.api.AfterAll;
@@ -693,6 +694,23 @@ class AqConnectorIT {
         bytes[0] = 99;
 
         assertThat(receiver.await().entity(), is(new byte[] {0, 1, 2, (byte) 255}));
+    }
+
+    @Test
+    void nonTransactedBytesQueueAcceptsBytesAfterRejectingText() throws Exception {
+        Receiver receiver = new Receiver();
+        var manager = runtime("BYTES_QUEUE", "transacted: false", "", receiver);
+        var messaging = messaging(manager);
+        var failure = assertThrows(BatchDeliveryException.class,
+                                   () -> messaging.emit("outgoing", AqMessage.create("wrong type")));
+
+        assertThat(failure.getCause(), instanceOf(AQjmsException.class));
+        assertThat(((AQjmsException) failure.getCause()).getErrorNumber(), is(108));
+        assertThat(failure.outcome(0).status(), is(BatchItemStatus.FAILED));
+
+        byte[] bytes = {1, 2, 3};
+        messaging.emit("outgoing", AqMessage.create(bytes));
+        assertThat(receiver.await().entity(), is(bytes));
     }
 
     @Test
