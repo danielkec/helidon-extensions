@@ -125,6 +125,7 @@ public class McpClientConfigTest {
                 .webClientConfig();
         assertThat(config.followRedirects(), is(false));
         assertThat(config.connectTimeout(), optionalValue(is(Duration.ofSeconds(60))));
+        assertThat(config.socketOptions().connectTimeout(), is(Duration.ofSeconds(60)));
         assertThat(config.socketOptions().readTimeout(), is(Duration.ofSeconds(30)));
     }
 
@@ -148,6 +149,7 @@ public class McpClientConfigTest {
         assertThat(contextService.prototype().records().getFirst().classifier(), optionalValue(is("bearer")));
         assertThat(config.webClientConfig().followRedirects(), is(false));
         assertThat(config.webClientConfig().connectTimeout(), optionalValue(is(Duration.ofSeconds(60))));
+        assertThat(config.webClientConfig().socketOptions().connectTimeout(), is(Duration.ofSeconds(60)));
         assertThat(config.webClientConfig().socketOptions().readTimeout(), is(Duration.ofSeconds(30)));
     }
 
@@ -162,8 +164,33 @@ public class McpClientConfigTest {
                 """, APPLICATION_YAML));
         assertThat(config.webClientConfig().followRedirects(), is(true));
         assertThat(config.webClientConfig().connectTimeout(), optionalValue(is(Duration.ofSeconds(5))));
+        assertThat(config.webClientConfig().socketOptions().connectTimeout(), is(Duration.ofSeconds(5)));
         assertThat(config.webClientConfig().readTimeout(), optionalValue(is(Duration.ofSeconds(20))));
         assertThat(config.webClientConfig().socketOptions().readTimeout(), is(Duration.ofSeconds(20)));
+    }
+
+    @Test
+    void testNativeConnectTimeoutOverridesSocketTimeout() {
+        var config = McpClientConfig.create(Config.just("""
+                uri: http://localhost/mcp
+                web-client:
+                  connect-timeout: PT3S
+                  socket-options:
+                    connect-timeout: PT5S
+                """, APPLICATION_YAML));
+        assertThat(config.webClientConfig().socketOptions().connectTimeout(), is(Duration.ofSeconds(3)));
+    }
+
+    @Test
+    void testNativeSocketConnectTimeoutOverride() {
+        var config = McpClientConfig.create(Config.just("""
+                uri: http://localhost/mcp
+                web-client:
+                  socket-options:
+                    connect-timeout: PT5S
+                """, APPLICATION_YAML));
+        assertThat(config.webClientConfig().connectTimeout(), optionalEmpty());
+        assertThat(config.webClientConfig().socketOptions().connectTimeout(), is(Duration.ofSeconds(5)));
     }
 
     @Test
@@ -174,6 +201,7 @@ public class McpClientConfigTest {
                   socket-options:
                     read-timeout: PT2M
                 """, APPLICATION_YAML));
+        assertThat(config.webClientConfig().socketOptions().connectTimeout(), is(Duration.ofSeconds(60)));
         assertThat(config.webClientConfig().socketOptions().readTimeout(), is(Duration.ofMinutes(2)));
     }
 

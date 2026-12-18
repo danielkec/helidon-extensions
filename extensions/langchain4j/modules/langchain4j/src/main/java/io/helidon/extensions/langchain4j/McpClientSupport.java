@@ -51,11 +51,13 @@ final class McpClientSupport {
 
     @Prototype.ConfigFactoryMethod("webClientConfig")
     static WebClientConfig createWebClientConfig(Config config) {
-        return WebClientConfig.builder()
-                .connectTimeout(Duration.ofSeconds(60))
+        var builder = WebClientConfig.builder()
                 .followRedirects(false)
-                .config(config)
-                .buildPrototype();
+                .config(config);
+        if (builder.connectTimeout().isEmpty() && !config.get("socket-options.connect-timeout").exists()) {
+            builder.connectTimeout(Duration.ofSeconds(60));
+        }
+        return builder.buildPrototype();
     }
 
     static final class McpClientDecorator implements Prototype.BuilderDecorator<McpClientConfig.BuilderBase<?, ?>> {
