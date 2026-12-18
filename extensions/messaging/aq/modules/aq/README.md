@@ -572,7 +572,7 @@ Direct credentials belong to the `connection` block and do not override shared r
 | `connection.url` | Common | Required nonblank JDBC URL when `connection` is selected |
 | `connection.username` | Common | Absent; when set, must be nonblank and accompanied by `connection.password` |
 | `connection.password` | Common | Absent; must be configured together with `connection.username` |
-| `client-id` | Common | Absent; leaves the provider's client identifier unchanged. When set, must be nonblank and is applied to each channel connection |
+| `client-id` | Common | Optional nonblank client identifier for each channel connection. If the connection factory already assigns one, omit `client-id` from both the channel and connector defaults. Oracle rejects a second assignment during startup. |
 | `destination` | Common | Nonblank existing queue name; required in direct naming mode after inheritance |
 | `schema` | Common | Connected database user; when set, must be nonblank and selects the direct destination's owner |
 | `destination-type` | Common | `QUEUE`; use `TOPIC` for multi-consumer queues, including durable or explicit-recipient consumers |
