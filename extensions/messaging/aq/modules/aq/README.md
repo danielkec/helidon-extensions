@@ -463,10 +463,14 @@ cannot prove whether the database committed. The Messaging runtime may retry or 
 letter before reporting processing success; a successfully handled failure can therefore commit the input.
 
 With `transacted: false`, incoming messages use client acknowledgement after processing, and outgoing sends
-are individually visible. If Oracle AQ rejects the message type before enqueue (JMS-108), the item reports
-`FAILED`, later items in the batch report `NOT_ATTEMPTED`, and the channel can accept the next send.
-A batch is not a transaction across multiple outgoing channels. Already committed outputs remain visible
-if another output fails.
+are individually visible. If Oracle AQ rejects a message type before enqueue (JMS-108), the AQ connector
+reports `FAILED` for that item and `NOT_ATTEMPTED` for later items in the batch. The channel can accept
+the next send.
+
+These outcomes describe delivery to AQ. A batch does not share a transaction across outputs.
+If another output on the same Messaging channel already processed the batch, Helidon Messaging reports
+`INDETERMINATE` to the caller for the rejected and unattempted items. Retrying those items can duplicate
+delivery to the earlier output.
 
 Shutdown drains active processing before releasing channel resources. Each call to `close()` has one
 `close-timeout` budget. On outgoing channels, time spent waiting for an accepted send to finish reduces
