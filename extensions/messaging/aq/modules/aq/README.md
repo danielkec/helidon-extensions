@@ -27,6 +27,13 @@ On the module path, AQ requires the `jakarta.jms.api` module from 2.0.3. The sep
 `javax.jms-api:2.0.1` JAR supplies `javax.jms.api`, so this two-connector arrangement
 is supported only on the classpath.
 
+On the module path, AQ requires `com.oracle.database.xml.xmlparserv2_sans_jaxp_services`.
+This variant does not register Oracle's JAXP providers. Resolving both Oracle parser variants prevents
+startup because they export overlapping packages. Remove any direct dependency on
+`com.oracle.database.xml:xmlparserv2` and exclude it wherever it is pulled in transitively.
+If your application declares `requires com.oracle.database.xml.xmlparserv2` in `module-info.java`,
+change it to `requires com.oracle.database.xml.xmlparserv2_sans_jaxp_services`.
+
 ## Shared data source
 
 Register the application-owned `javax.sql.DataSource` with Helidon's Service Registry and select its name with
