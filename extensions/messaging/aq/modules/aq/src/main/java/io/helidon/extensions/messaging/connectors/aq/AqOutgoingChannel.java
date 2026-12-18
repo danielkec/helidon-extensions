@@ -126,6 +126,9 @@ final class AqOutgoingChannel implements OutgoingChannel {
         senderLock.lock();
         try {
             if (sender != null && sender != Thread.currentThread()) {
+                // Hold senderLock through interrupt() so cancellation cannot reach the caller's next task.
+                // An interrupt() override must not wait for a lock held across sendBatch(), which needs
+                // senderLock to clear the sender before returning.
                 sender.interrupt();
             }
         } finally {
