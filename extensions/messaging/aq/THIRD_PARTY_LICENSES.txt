@@ -4,7 +4,7 @@ Third Party Attributions
 Oracle AQ API (com.oracle.database.messaging:aqapi:19.3.0.0)
 Oracle JDBC Driver (com.oracle.database.jdbc:ojdbc17:23.26.1.0.0)
 Oracle XML DB (com.oracle.database.xml:xdb:23.26.1.0.0)
-Oracle XML Parser (com.oracle.database.xml:xmlparserv2:23.26.1.0.0)
+Oracle XML Parser (com.oracle.database.xml:xmlparserv2_sans_jaxp_services:23.26.1.0.0)
 License: Oracle Free Use Terms and Conditions (FUTC)
 License URL: https://www.oracle.com/downloads/licenses/oracle-free-license.html
 Used by: [helidon-extensions-messaging-connectors-aq]

@@ -50,7 +50,7 @@
         </dependency>
         <dependency>
             <groupId>com.oracle.database.xml</groupId>
-            <artifactId>xmlparserv2</artifactId>
+            <artifactId>xmlparserv2_sans_jaxp_services</artifactId>
         </dependency>
         <dependency>
             <groupId>io.helidon.builder</groupId>

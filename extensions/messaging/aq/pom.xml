@@ -49,6 +49,7 @@
         <version.lib.aqapi>19.3.0.0</version.lib.aqapi>
         <version.lib.jakarta.jms-api>2.0.3</version.lib.jakarta.jms-api>
         <version.lib.javax.transaction-api>1.3</version.lib.javax.transaction-api>
+        <version.lib.xmlparserv2>23.26.1.0.0</version.lib.xmlparserv2>
     </properties>
 
     <dependencyManagement>
@@ -63,6 +64,11 @@
                         <artifactId>javax.jms-api</artifactId>
                     </exclusion>
                 </exclusions>
+            </dependency>
+            <dependency>
+                <groupId>com.oracle.database.xml</groupId>
+                <artifactId>xmlparserv2_sans_jaxp_services</artifactId>
+                <version>${version.lib.xmlparserv2}</version>
             </dependency>
             <dependency>
                 <groupId>jakarta.jms</groupId>

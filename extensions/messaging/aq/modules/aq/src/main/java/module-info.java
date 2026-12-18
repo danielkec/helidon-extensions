@@ -40,7 +40,7 @@ module io.helidon.extensions.messaging.connectors.aq {
     requires aqapi;
     requires com.oracle.database.jdbc;
     requires xdb;
-    requires com.oracle.database.xml.xmlparserv2;
+    requires com.oracle.database.xml.xmlparserv2_sans_jaxp_services;
 
     requires static io.helidon.common.features.api;
     requires static io.helidon.config.metadata;
