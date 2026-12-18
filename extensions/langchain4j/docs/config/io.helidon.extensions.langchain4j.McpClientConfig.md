@@ -34,7 +34,7 @@ tool timeout message and logging options.
 <td>
 <code>WebClientConfig</code>
 </td>
-<td>Native Helidon WebClient configuration, including services, TLS and timeouts. Defaults to a 60-second connect timeout, the WebClient read timeout (30 seconds in Helidon 27.0.0) and no redirects. Set <code>web-client.read-timeout</code> to a longer positive duration for streams with longer pauses between reads. The factory owns the WebClient created from this configuration.</td>
+<td>Native Helidon WebClient configuration, including services, TLS and timeouts. Redirects are disabled by default. The client uses <code>web-client.connect-timeout</code> when set, otherwise <code>web-client.socket-options.connect-timeout</code>, falling back to 60 seconds. The WebClient read timeout defaults to 30 seconds in Helidon 27.0.2. Set <code>web-client.read-timeout</code> to a longer positive duration for streams with longer pauses between reads. The factory owns the WebClient created from this configuration.</td>
 </tr>
 <tr>
 <td>

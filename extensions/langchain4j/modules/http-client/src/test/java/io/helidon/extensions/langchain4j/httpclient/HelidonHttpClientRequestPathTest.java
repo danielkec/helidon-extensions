@@ -31,7 +31,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 
 class HelidonHttpClientRequestPathTest {
     @Test
-    void preservesEncodedSeparatorsOnTheWire() throws Exception {
+    void preservesRawRequestTargetsOnTheWire() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
@@ -42,14 +42,20 @@ class HelidonHttpClientRequestPathTest {
         });
         server.start();
         String origin = "http://127.0.0.1:" + server.getAddress().getPort();
-        WebClient webClient = WebClient.builder().baseUri(origin + "/old/../base;tenant=one/").build();
+        WebClient webClient = WebClient.builder().baseUri(origin + "/old/../base%3Fblue;tenant=one/?").build();
         try (HelidonHttpClient client = HelidonHttpClient.builder().webClient(webClient).build()) {
             String target = "/mcp/a%2Fb/c%2fd/%252F?filter=x%26y";
+            for (String path : new String[]{"/mcp/a%2Fb", "/mcp/plain"}) {
+                String query = "?key=a+b&flag&x=1&key=c";
+                assertThat(requestTarget(client, origin + path + query), is(path + query));
+            }
             assertThat(requestTarget(client, origin + target + "#local"), is(target));
             assertThat(requestTarget(client, origin + "/cafe\u0301%2Ftools"), is("/cafe%CC%81%2Ftools"));
-            assertThat(requestTarget(client, "/mcp/plain"), is("/base/mcp/plain"));
-            assertThat(requestTarget(client, "/mcp/a%2Fb"), is("/base/mcp/a%2Fb"));
-            assertThat(requestTarget(client, "mcp/a%2Fb?"), is("/base/mcp/a%2Fb?"));
+            assertThat(requestTarget(client, origin + "/mcp/plain"), is("/mcp/plain"));
+            assertThat(requestTarget(client, "/mcp/plain"), is("/base%3Fblue/mcp/plain?"));
+            assertThat(requestTarget(client, "/mcp/a%2Fb"), is("/base%3Fblue/mcp/a%2Fb?"));
+            assertThat(requestTarget(client, "mcp/a%2Fb?"), is("/base%3Fblue/mcp/a%2Fb?"));
+            assertThat(requestTarget(client, "mcp?x=1"), is("/base%3Fblue/mcp?x=1"));
         } finally {
             webClient.closeResource();
             server.stop(0);

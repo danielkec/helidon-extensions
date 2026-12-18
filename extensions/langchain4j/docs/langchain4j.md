@@ -238,14 +238,16 @@ langchain4j:
 ### MCP HTTP Clients
 
 Configured MCP clients use Helidon WebClient for Streamable HTTP connections.
+Use Helidon 27.0.2 or later to preserve the endpoint's encoded path and raw query.
 
-If you omit `protocol-version`, the client now sends `server/discover` before
-`initialize`. Legacy servers that silently ignore unknown methods delay startup
-until discovery times out. Set `protocol-version: "2025-11-25"` on the MCP client
+If you omit `protocol-version`, the client now starts with `server/discover`.
+If a legacy server silently ignores this request, the client can wait up to the
+initialization timeout (30 seconds by default) before falling back to
+`initialize`. Set `protocol-version: "2025-11-25"` on the MCP client
 to send `initialize` directly as before.
 
 For plain HTTP endpoints, the JDK client forwarded requests through the JVM's
-HTTP proxy. Helidon 27.0.0 uses `CONNECT` with that proxy. If the proxy rejects
+HTTP proxy. Helidon 27.0.2 uses `CONNECT` with that proxy. If the proxy rejects
 `CONNECT` to port 80, the connection fails before the client sends the MCP request.
 For an unauthenticated proxy, set `type: HTTP`, `host`, and `port` under
 `web-client.proxy` to use ordinary HTTP forwarding.
@@ -254,8 +256,10 @@ Applications upgrading from the JDK transport that need HTTP/2 over TLS must add
 `io.helidon.webclient:helidon-webclient-http2`. For modular applications, declare
 `requires io.helidon.webclient.http2;` in `module-info.java`.
 Configure its native services, TLS and timeouts under the client's `web-client`
-node. MCP defaults to a 60-second connect timeout and disables redirects.
-HTTP/1.1 and HTTP/2 use the WebClient read timeout of 30 seconds in Helidon 27.0.0.
+node. MCP disables redirects by default. The client uses `web-client.connect-timeout`
+when set, otherwise `web-client.socket-options.connect-timeout`. If both are
+absent, the connect timeout is 60 seconds.
+HTTP/1.1 and HTTP/2 use the WebClient read timeout of 30 seconds in Helidon 27.0.2.
 For long-lived streams, set `web-client.read-timeout` to a positive duration
 longer than the longest expected pause between reads.
 The following configuration propagates the authenticated inbound bearer token and

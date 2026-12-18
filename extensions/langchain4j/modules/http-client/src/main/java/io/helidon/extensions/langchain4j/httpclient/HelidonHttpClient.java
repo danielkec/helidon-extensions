@@ -42,8 +42,6 @@ import io.helidon.common.context.Context;
 import io.helidon.common.context.Contexts;
 import io.helidon.common.uri.UriEncoding;
 import io.helidon.common.uri.UriInfo;
-import io.helidon.common.uri.UriPath;
-import io.helidon.common.uri.UriQuery;
 import io.helidon.http.Header;
 import io.helidon.http.HeaderNames;
 import io.helidon.http.Method;
@@ -306,6 +304,16 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
         return new HttpException(status, new String(body, StandardCharsets.UTF_8));
     }
 
+    private static URI requestUri(String url) {
+        for (int i = 0; i < url.length(); i++) {
+            if (url.charAt(i) > 127) {
+                // URI.toASCIIString normalizes Unicode, which can change the resource identity.
+                return URI.create(NON_ASCII.matcher(url).replaceAll(match -> UriEncoding.encodeUri(match.group())));
+            }
+        }
+        return URI.create(url);
+    }
+
     private void ensureOpen() {
         if (closed.get()) {
             throw new IllegalStateException("HTTP client is closed");
@@ -316,35 +324,19 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
         if (!request.formDataFields().isEmpty() || !request.formDataFiles().isEmpty()) {
             throw new UnsupportedOperationException("Multipart form data is not supported by HelidonHttpClient");
         }
-        URI uri = URI.create(request.url());
+        URI uri = requestUri(request.url());
         HttpClientRequest clientRequest = webClient.method(Method.create(request.method().name()));
-        String path = uri.getRawPath();
-        if (path == null || path.indexOf('%') < 0) {
-            clientRequest.uri(uri);
-        } else {
-            // WebClient resolves a java.net.URI using its decoded path, turning %2F into a segment separator.
-            path = NON_ASCII.matcher(path).replaceAll(match -> UriEncoding.encodeUri(match.group()));
-            if (!uri.isAbsolute()) {
-                String base = UriPath.createFromDecoded(clientRequest.uri().path().path()).rawPath();
-                if (base.endsWith("/") && path.startsWith("/")) {
-                    path = base + path.substring(1);
-                } else {
-                    path = base + (base.endsWith("/") || path.startsWith("/") ? "" : "/") + path;
-                }
+        if (!uri.isAbsolute()) {
+            // Retain the normalized base path used by earlier WebClient versions for relative requests.
+            ClientUri base = clientRequest.uri();
+            ClientUri normalized = ClientUri.create(UriInfo.builder(base).path(base.path().path()).build());
+            // UriInfo carries query values but loses an explicit empty query delimiter.
+            if (base.hasQuery() && !normalized.hasQuery()) {
+                normalized.resolve(URI.create("?"));
             }
-            ClientUri resolved = clientRequest.uri(uri).uri();
-            var target = UriInfo.builder(resolved).path(UriPath.create(path));
-            boolean emptyQuery = resolved.hasQuery() && resolved.query().rawValue().isEmpty();
-            if (emptyQuery) {
-                // ClientUri records the query delimiter only when its source query has a value.
-                target.query(UriQuery.create("="));
-            }
-            ClientUri encoded = ClientUri.create(target.build());
-            if (emptyQuery) {
-                encoded.writeableQuery().clear();
-            }
-            clientRequest.uri(encoded);
+            clientRequest.uri(normalized);
         }
+        clientRequest.uri(uri);
         request.headers().forEach((name, values) -> clientRequest.header(HeaderNames.create(name), values));
         if (request.body() == null) {
             return clientRequest.request();
