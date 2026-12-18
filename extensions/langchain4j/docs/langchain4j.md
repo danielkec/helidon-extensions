@@ -238,6 +238,18 @@ langchain4j:
 ### MCP HTTP Clients
 
 Configured MCP clients use Helidon WebClient for Streamable HTTP connections.
+
+If you omit `protocol-version`, the client now sends `server/discover` before
+`initialize`. Legacy servers that silently ignore unknown methods delay startup
+until discovery times out. Set `protocol-version: "2025-11-25"` on the MCP client
+to send `initialize` directly as before.
+
+For plain HTTP endpoints, the JDK client forwarded requests through the JVM's
+HTTP proxy. Helidon 27.0.0 uses `CONNECT` with that proxy. If the proxy rejects
+`CONNECT` to port 80, the connection fails before the client sends the MCP request.
+For an unauthenticated proxy, set `type: HTTP`, `host`, and `port` under
+`web-client.proxy` to use ordinary HTTP forwarding.
+
 Applications upgrading from the JDK transport that need HTTP/2 over TLS must add
 `io.helidon.webclient:helidon-webclient-http2`. For modular applications, declare
 `requires io.helidon.webclient.http2;` in `module-info.java`.
