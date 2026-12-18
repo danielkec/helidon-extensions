@@ -289,20 +289,15 @@ public final class HelidonHttpClient implements HttpClient, AutoCloseable, Runti
     private static SuccessfulHttpResponse readResponse(HttpClientResponse response) throws IOException {
         int status = response.status().code();
         if (status < 200 || status >= 300) {
-            throw httpError(status, response, false);
+            throw httpError(status, response);
         }
         return successful(response, response.inputStream().readAllBytes());
     }
 
     private static HttpException httpError(int status, HttpClientResponse response) {
-        return httpError(status, response, true);
-    }
-
-    private static HttpException httpError(int status, HttpClientResponse response, boolean limitBody) {
         byte[] body;
         try {
-            InputStream input = response.inputStream();
-            body = limitBody ? input.readNBytes(MAX_ERROR_BODY_SIZE) : input.readAllBytes();
+            body = response.inputStream().readNBytes(MAX_ERROR_BODY_SIZE);
         } catch (IOException | RuntimeException cause) {
             HttpException error = new HttpException(status, "Failed to read HTTP error response body");
             error.initCause(cause);

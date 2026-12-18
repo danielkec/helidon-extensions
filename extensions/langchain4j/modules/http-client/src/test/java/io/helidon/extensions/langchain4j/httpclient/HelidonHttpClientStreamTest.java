@@ -638,21 +638,14 @@ class HelidonHttpClientStreamTest {
     }
 
     @Test
-    void completeErrorBodyIsPreservedForBlockingAndAsyncRequests() throws Exception {
-        String body = "é".repeat(40_000);
-        startServer(exchange -> respond(exchange, 503, body));
-        startClient();
+    void largeErrorBodyIsLimitedForBlockingAndAsyncRequests() throws Exception {
+        assertErrorBody("é".repeat(40_000), "é".repeat(32_768));
+    }
 
-        var failure = assertThrows(HttpException.class, () -> client.execute(request("/error")));
-        assertThat(failure.statusCode(), is(503));
-        assertThat(failure.getMessage(), is(body));
-
-        var result = client.executeAsync(request("/error"));
-        var asyncFailure = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
-        assertThat(asyncFailure.getCause(), instanceOf(HttpException.class));
-        var error = (HttpException) asyncFailure.getCause();
-        assertThat(error.statusCode(), is(503));
-        assertThat(error.getMessage(), is(body));
+    @Test
+    void shortErrorBodyIsPreservedForBlockingAndAsyncRequests() throws Exception {
+        String body = "Service unavailable";
+        assertErrorBody(body, body);
     }
 
     private static void assertTruncatedError(Object terminal) {
@@ -701,6 +694,31 @@ class HelidonHttpClientStreamTest {
                         new ServerSentEventContext(new DefaultServerSentEventParsingHandle(body)));
             }
         };
+    }
+
+    private void assertErrorBody(String body, String expected) throws Exception {
+        startServer(exchange -> {
+            try {
+                respond(exchange, 503, body);
+            } catch (IOException e) {
+                // The client may close the connection after reading the diagnostic prefix.
+                if (body.equals(expected)) {
+                    throw e;
+                }
+            }
+        });
+        startClient();
+
+        var failure = assertThrows(HttpException.class, () -> client.execute(request("/error")));
+        assertThat(failure.statusCode(), is(503));
+        assertThat(failure.getMessage(), is(expected));
+
+        var result = client.executeAsync(request("/error"));
+        var asyncFailure = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
+        assertThat(asyncFailure.getCause(), instanceOf(HttpException.class));
+        var error = (HttpException) asyncFailure.getCause();
+        assertThat(error.statusCode(), is(503));
+        assertThat(error.getMessage(), is(expected));
     }
 
     private void verifyListenerFailure(ServerSentEventParser parser) throws Exception {
